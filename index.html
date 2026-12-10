@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<!-- 外部への通信をブラウザ側で禁止（写真・動画がどこにも送られないことの保証） -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob: mediastream:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; form-action 'none'; base-uri 'none'">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ローカルカメラ">
+<meta name="theme-color" content="#0e0d0c">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<title>ローカルカメラ</title>
+<style>
+:root{--bg:#0e0d0c;--ink:#f3f0ea;--sub:#9a938a;--card:#1c1a18;--line:#2c2925;--acc:#e8462b}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html,body{background:var(--bg);color:var(--ink)}
+body{margin:0;font:16px/1.55 -apple-system,"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;overflow-x:clip;padding-bottom:calc(120px + env(safe-area-inset-bottom));-webkit-user-select:none;user-select:none}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;min-height:44px}
+button:disabled{opacity:.4}
+button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+input[type=password],input[type=text]{width:100%;font-size:16px;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);-webkit-user-select:text;user-select:text}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+header{position:sticky;top:0;z-index:5;background:rgba(14,13,12,.92);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);padding:calc(10px + env(safe-area-inset-top)) max(4vw,14px) 6px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+h1{font-size:26px;line-height:1.1;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hb{display:flex;gap:4px;align-items:center;flex:none}
+.hb button{font-size:14px;color:var(--sub);padding:0 8px}
+.meta{font-size:13px;color:var(--sub);white-space:nowrap}
+.tabs{display:flex;gap:8px;overflow-x:auto;padding:10px 0 6px;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tab{flex:none;padding:0 16px;border-radius:22px;background:var(--card);font-size:15px;white-space:nowrap}
+.tab[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.tab.add{border:1px dashed var(--line);background:none;color:var(--sub)}
+.lock{font-size:13px;color:var(--sub);margin:2px 0 0}
+.lock b{color:var(--acc)}
+
+main{padding:4px max(4vw,14px)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(30vw,130px),1fr));gap:3px}
+.cell{position:relative;aspect-ratio:1/1;background:var(--card);overflow:hidden;padding:0;border-radius:2px}
+.cell img{width:100%;height:100%;object-fit:cover;display:block}
+.cell .h{position:absolute;right:6px;bottom:4px;color:#fff;font-size:15px;text-shadow:0 1px 3px rgba(0,0,0,.6)}
+.cell .d{position:absolute;left:6px;bottom:4px;color:#fff;font-size:12px;font-variant-numeric:tabular-nums;text-shadow:0 1px 3px rgba(0,0,0,.7)}
+.cell .d::before{content:"";display:inline-block;border-left:7px solid #fff;border-top:4px solid transparent;border-bottom:4px solid transparent;margin-right:4px;vertical-align:1px}
+.cell .c{position:absolute;left:6px;top:4px;color:var(--acc);font-size:18px}
+.cell.on{outline:3px solid var(--acc);outline-offset:-3px}
+.empty{text-align:center;padding:64px 16px;color:var(--sub)}
+.fbar{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 10px}
+.fbar button{font-size:14px;color:var(--sub);padding:0 10px;border:1px solid var(--line);border-radius:10px}
+.foot{font-size:12px;color:var(--sub);text-align:center;margin:28px 0 0}
+
+.bar{position:fixed;left:0;right:0;bottom:0;z-index:6;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:12px max(6vw,18px) calc(14px + env(safe-area-inset-bottom));background:rgba(14,13,12,.94);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border-top:1px solid var(--line)}
+.shutter{width:76px;height:76px;border-radius:50%;border:4px solid var(--ink);display:grid;place-items:center;padding:0}
+.shutter span{width:60px;height:60px;border-radius:50%;background:var(--acc);transition:transform .12s,border-radius .2s,width .2s,height .2s}
+.shutter:active span{transform:scale(.88)}
+.side{font-size:14px;color:var(--sub);justify-self:start;padding:0 6px}
+.side.r{justify-self:end}
+.toast{position:fixed;left:50%;bottom:calc(112px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 16px;border-radius:20px;font-size:14px;z-index:200;max-width:90vw;text-align:center}
+input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+
+/* カメラ */
+.cam{position:fixed;inset:0;z-index:40;background:#000;display:flex;flex-direction:column;color:#fff}
+.ctop{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:calc(6px + env(safe-area-inset-top)) 12px 6px;font-size:14px}
+.ctop button{padding:0 10px;justify-self:start}
+.ctop .r{justify-self:end}
+.ctime{font-variant-numeric:tabular-nums;font-size:16px;padding:2px 10px;border-radius:6px}
+.ctime.rec{background:var(--acc)}
+.vf{flex:1;position:relative;overflow:hidden}
+.vf video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.vf video.mirror{transform:scaleX(-1)}
+.flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
+.flash.go{opacity:.85;transition:none}
+.cmsg{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:#ccc;font-size:15px}
+.modes{display:flex;justify-content:center;gap:18px;padding:10px 0 0;font-size:14px;letter-spacing:.04em}
+.modes button{color:#aaa;padding:0 6px}
+.modes button[aria-pressed=true]{color:#ffd23f}
+.cbot{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:10px max(6vw,18px) calc(18px + env(safe-area-inset-bottom))}
+.cbot .shutter{border-color:#fff}
+.cbot .shutter span{background:#fff}
+.cbot .shutter.vid span{background:var(--acc)}
+.cbot .shutter.rec span{width:30px;height:30px;border-radius:6px}
+.last{width:52px;height:52px;border-radius:8px;overflow:hidden;background:#222;padding:0;justify-self:start}
+.last img{width:100%;height:100%;object-fit:cover;display:block}
+.flip{justify-self:end;width:52px;height:52px;border-radius:50%;background:rgba(255,255,255,.14);font-size:13px}
+
+/* 閲覧 */
+.view{position:fixed;inset:0;z-index:30;background:#000;color:#fff;display:flex;flex-direction:column}
+.vtop,.vbot{display:flex;justify-content:space-between;align-items:center;padding:calc(6px + env(safe-area-inset-top)) 12px 6px;font-size:14px}
+.vbot{padding:8px 4px calc(10px + env(safe-area-inset-bottom));justify-content:space-around}
+.vbot button,.vtop button{padding:0 9px;color:#fff}
+.stage{flex:1;display:grid;place-items:center;overflow:hidden;position:relative;touch-action:pan-y}
+.stage img,.stage video{max-width:100%;max-height:100%;object-fit:contain;-webkit-touch-callout:default}
+.stage .ld{color:#888;font-size:14px}
+.del{color:#ff7a66!important}
+
+/* ロック画面 */
+.lockv{position:fixed;inset:0;z-index:100;background:var(--bg);display:grid;place-items:center;padding:24px 20px calc(24px + env(safe-area-inset-bottom))}
+.lk{width:min(380px,100%);display:grid;gap:12px;text-align:center}
+.mark{width:96px;height:72px;margin:0 auto 6px;border:5px solid var(--ink);border-radius:16px;position:relative}
+.mark::before{content:"";position:absolute;width:38px;height:12px;top:-12px;left:24px;background:var(--ink);border-radius:5px 5px 0 0}
+.mark::after{content:"";position:absolute;inset:14px 28px;border-radius:50%;background:var(--acc)}
+.lk h1{font-size:28px;white-space:normal}
+.lk p{margin:0;color:var(--sub);font-size:14px}
+.lk p.err{color:#ff7a66}
+.lk form{display:grid;gap:10px}
+.big{background:var(--ink);color:var(--bg);border-radius:12px;font-weight:600}
+.big.alt{background:var(--card);color:var(--ink)}
+.link{color:var(--sub);font-size:13px;text-decoration:underline}
+
+/* ダイアログ */
+.dlg{position:fixed;inset:0;z-index:150;background:rgba(0,0,0,.6);display:grid;place-items:end center;padding:16px}
+.box{width:min(420px,100%);background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:18px;padding:18px;margin-bottom:env(safe-area-inset-bottom);display:grid;gap:10px}
+.box h2{font-size:18px;margin:0}
+.box p{margin:0;color:var(--sub);font-size:14px}
+.opts{display:grid;gap:6px;max-height:50vh;overflow:auto}
+.opts button{text-align:start;padding:0 14px;background:var(--card);border-radius:10px}
+.acts{display:flex;gap:8px;justify-content:flex-end;margin-top:4px}
+.acts button{padding:0 18px;border-radius:10px;background:var(--card)}
+.acts .ok{background:var(--ink);color:var(--bg)}
+.acts .danger{background:var(--acc);color:#fff}
+</style>
+</head>
+<body>
+<header>
+  <div class="top"><h1 id="title">すべて</h1><div class="hb"><span class="meta" id="count"></span><button id="setBtn">設定</button><button id="lockBtn">ロック</button></div></div>
+  <div class="tabs" id="tabs" role="toolbar" aria-label="フォルダ"></div>
+  <p class="lock"><b>●</b> 暗号化して端末内だけに保存（外部送信なし）</p>
+</header>
+
+<main>
+  <div class="fbar" id="fbar" hidden><button id="renameF">フォルダ名を変更</button><button id="delF">フォルダを削除</button></div>
+  <div class="grid" id="grid"></div>
+  <div class="empty" id="empty" hidden><p>まだ写真・動画がありません。<br>下のボタンでカメラを開きます。</p></div>
+  <p class="foot" id="usage"></p>
+</main>
+
+<nav class="bar">
+  <button class="side" id="pick">取り込む</button>
+  <button class="shutter" id="openCam" aria-label="カメラを開く"><span></span></button>
+  <button class="side r" id="sel">選択</button>
+</nav>
+<input type="file" id="sysIn" accept="image/*,video/*" capture="environment">
+<input type="file" id="lib" accept="image/*,video/*" multiple>
+<div class="toast" id="toast" hidden></div>
+
+<div class="cam" id="camView" hidden>
+  <div class="ctop"><button id="cclose">閉じる</button><span class="ctime" id="ctime"></span><button class="r" id="sys">標準カメラ</button></div>
+  <div class="vf"><video id="video" playsinline muted autoplay></video><div class="flash" id="flash"></div><div class="cmsg" id="cmsg" hidden></div></div>
+  <div class="modes"><button id="mPhoto" aria-pressed="true">写真</button><button id="mVideo" aria-pressed="false">ビデオ</button></div>
+  <div class="cbot">
+    <button class="last" id="last" aria-label="直前の写真"></button>
+    <button class="shutter" id="snap" aria-label="撮影"><span></span></button>
+    <button class="flip" id="flip" aria-label="カメラ切り替え">切替</button>
+  </div>
+</div>
+
+<div class="view" id="view" hidden>
+  <div class="vtop"><button id="vclose">閉じる</button><span id="vinfo"></span><span style="width:60px"></span></div>
+  <div class="stage" id="stage"></div>
+  <div class="vbot"><button id="vprev" aria-label="前へ">‹</button><button id="vfav">♡</button><button id="vshare">共有・保存</button><button id="vmove">移動</button><button id="vdel" class="del">削除</button><button id="vnext" aria-label="次へ">›</button></div>
+</div>
+
+<div class="lockv" id="lockv">
+  <div class="lk">
+    <div class="mark"></div>
+    <h1 id="lkTitle">ローカルカメラ</h1>
+    <p id="lkMsg">読み込み中…</p>
+    <form id="lkForm" hidden>
+      <input type="password" id="pw1" placeholder="パスワード" autocomplete="current-password">
+      <input type="password" id="pw2" placeholder="もう一度入力" autocomplete="new-password" hidden>
+      <button class="big" id="lkGo">解除</button>
+    </form>
+    <button class="big alt" id="lkFace" hidden>Face IDで解除</button>
+    <button class="link" id="lkReset" hidden>パスワードを忘れた場合</button>
+  </div>
+</div>
+
+<div class="dlg" id="dlg" hidden><div class="box" id="box"></div></div>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+const te=new TextEncoder(),td=new TextDecoder();
+const rnd=n=>crypto.getRandomValues(new Uint8Array(n));
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+const ITER=300000;
+let db=null,vault=null,MK=null,mkRaw=null,locked=true,busy=false;
+let items=[],folders=[],turl=new Map(),cur='all',selMode=false,picked=new Set(),viewList=[],vIdx=0,vUrl=null;
+let away=false,awayT=0;const pend=new Set();
+let stream=null,facing='environment',mode='photo',rec=null,recDone=null,recStart=0,recTimer=0,recThumb=null,lastUrl=null;
+
+/* ===== 保存（IndexedDB：端末内のみ） ===== */
+function openDB(){return new Promise(res=>{try{const r=indexedDB.open('localcam-secure',1);r.onupgradeneeded=()=>{const d=r.result;d.createObjectStore('meta',{keyPath:'k'});d.createObjectStore('items',{keyPath:'id'});d.createObjectStore('blobs',{keyPath:'id'});d.createObjectStore('folders',{keyPath:'id'})};r.onsuccess=()=>res(r.result);r.onerror=()=>res(null)}catch(e){res(null)}})}
+function tx(st,m,fn){return new Promise((res,rej)=>{try{const t=db.transaction(st,m);let out;const r=fn(t.objectStore(st));if(r)r.onsuccess=()=>out=r.result;t.oncomplete=()=>res(out);t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error)}catch(e){rej(e)}})}
+const getAll=st=>tx(st,'readonly',s=>s.getAll());
+const get=(st,k)=>tx(st,'readonly',s=>s.get(k));
+const put=(st,v)=>tx(st,'readwrite',s=>s.put(v));
+const del=(st,k)=>tx(st,'readwrite',s=>s.delete(k));
+const track=p=>{pend.add(p);p.finally(()=>pend.delete(p));return p};
+
+/* ===== 暗号（AES-256-GCM） ===== */
+async function pwKey(pw,salt,iter){const b=await crypto.subtle.importKey('raw',te.encode(pw),'PBKDF2',false,['deriveKey']);return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:iter,hash:'SHA-256'},b,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])}
+async function prfKey(out,salt){const b=await crypto.subtle.importKey('raw',out,'HKDF',false,['deriveKey']);return crypto.subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt,info:te.encode('localcam-faceid')},b,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])}
+async function wrap(k,raw){const iv=rnd(12);return{iv,ct:await crypto.subtle.encrypt({name:'AES-GCM',iv},k,raw)}}
+async function unwrap(k,w){return new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:w.iv},k,w.ct))}
+async function encBuf(buf,key){const iv=rnd(12);return{iv,ct:await crypto.subtle.encrypt({name:'AES-GCM',iv},key||MK,buf)}}
+const decBuf=(iv,ct)=>crypto.subtle.decrypt({name:'AES-GCM',iv},MK,ct);
+
+/* ===== ロック画面 ===== */
+function lkShow(kind,msg,err){
+  $('lockv').hidden=false;$('lkForm').hidden=false;
+  const setup=kind==='setup';
+  $('lkTitle').textContent=setup?'パスワードを決める':'ローカルカメラ';
+  $('pw1').value='';$('pw2').value='';$('pw2').hidden=!setup;
+  $('pw1').placeholder=setup?'新しいパスワード（6文字以上）':'パスワード';
+  $('pw1').autocomplete=setup?'new-password':'current-password';
+  $('lkGo').textContent=setup?'はじめる':'解除';
+  $('lkFace').hidden=setup||!(vault&&vault.face);
+  $('lkReset').hidden=setup;
+  const m=$('lkMsg');m.textContent=msg||(setup?'写真と動画はこのパスワードで暗号化されます。忘れると誰にも復元できません。':'ロック中です');m.className=err?'err':'';
+  $('lkForm').dataset.kind=kind;
+}
+async function openWithRaw(raw){
+  MK=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt','decrypt']);mkRaw=raw;
+  await loadAll();locked=false;$('lockv').hidden=true;$('pw1').value='';$('pw2').value='';render();
+}
+$('lkForm').onsubmit=async e=>{
+  e.preventDefault();if(busy)return;
+  const kind=$('lkForm').dataset.kind,pw=$('pw1').value;
+  if(kind==='setup'){
+    if(pw.length<6){lkShow('setup','6文字以上にしてください',true);return}
+    if(pw!==$('pw2').value){lkShow('setup','2回の入力が一致しません',true);return}
+    busy=true;$('lkMsg').textContent='設定中…';
+    try{const raw=rnd(32),salt=rnd(16);const w=await wrap(await pwKey(pw,salt,ITER),raw);vault={k:'vault',v:1,salt,iter:ITER,pw:w,face:null};await put('meta',vault);await openWithRaw(raw);busy=false;offerFace()}
+    catch(err){busy=false;lkShow('setup','設定できませんでした（'+(err&&err.name||'エラー')+'）',true)}
+    return;
+  }
+  if(!pw)return;busy=true;$('lkMsg').textContent='解除中…';$('lkMsg').className='';
+  try{const raw=await unwrap(await pwKey(pw,vault.salt,vault.iter),vault.pw);await openWithRaw(raw)}
+  catch(err){lkShow('unlock','パスワードが違います',true)}
+  busy=false;
+};
+$('lkFace').onclick=async()=>{if(busy)return;busy=true;$('lkMsg').textContent='Face IDで確認中…';$('lkMsg').className='';
+  try{const out=await faceGet(vault.face.cid,vault.face.psalt);const raw=await unwrap(await prfKey(out,vault.face.psalt),vault.face);await openWithRaw(raw)}
+  catch(err){lkShow('unlock',err&&err.name==='NotAllowedError'?'キャンセルされました。パスワードでも解除できます':'Face IDで解除できませんでした。パスワードで解除してください',true)}
+  busy=false};
+$('lkReset').onclick=()=>resetAll('パスワードを忘れた場合、暗号化された写真・動画は誰にも復元できません。すべて削除して最初からやり直すことだけができます。');
+
+/* ===== Face ID（パスキー＋PRFで暗号鍵を取り出す） ===== */
+async function faceGet(cid,psalt){
+  away=true;
+  try{
+    const a=await navigator.credentials.get({publicKey:{challenge:rnd(32),allowCredentials:[{type:'public-key',id:cid}],userVerification:'required',timeout:60000,extensions:{prf:{eval:{first:psalt}}}}});
+    const r=a.getClientExtensionResults().prf;
+    if(!r||!r.results||!r.results.first)throw Object.assign(new Error('noprf'),{name:'NoPRF'});
+    return new Uint8Array(r.results.first);
+  }finally{away=false}
+}
+async function faceEnable(){
+  if(!window.PublicKeyCredential||!navigator.credentials)throw Object.assign(new Error(''),{name:'NoPRF'});
+  const psalt=rnd(32);away=true;let cred;
+  try{cred=await navigator.credentials.create({publicKey:{rp:{name:'ローカルカメラ'},user:{id:rnd(16),name:'localcam',displayName:'ローカルカメラ'},challenge:rnd(32),pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],authenticatorSelection:{authenticatorAttachment:'platform',residentKey:'preferred',userVerification:'required'},timeout:60000,extensions:{prf:{eval:{first:psalt}}}}})}finally{away=false}
+  const ext=cred.getClientExtensionResults();
+  if(!ext.prf||ext.prf.enabled===false)throw Object.assign(new Error(''),{name:'NoPRF'});
+  const cid=new Uint8Array(cred.rawId);
+  const out=ext.prf.results&&ext.prf.results.first?new Uint8Array(ext.prf.results.first):await faceGet(cid,psalt);
+  const w=await wrap(await prfKey(out,psalt),mkRaw);
+  vault.face={cid,psalt,iv:w.iv,ct:w.ct};await put('meta',vault);
+}
+function faceErr(e){return e&&e.name==='NoPRF'?'この端末・iOSではFace IDでの暗号解除に対応していません（iOS 18以降が必要です）。パスワードで使えます。':e&&e.name==='NotAllowedError'?'キャンセルされました':'Face IDを設定できませんでした'}
+async function offerFace(){if(await ask('Face IDを使いますか？','次からはFace IDだけで解除できます。パスワードは予備として引き続き使えます。','Face IDを設定'))try{await faceEnable();toast('Face IDを設定しました')}catch(e){toast(faceErr(e))}}
+
+/* ===== 自動ロック（アプリを閉じたら即ロック） ===== */
+async function lock(){
+  if(locked||!MK)return;
+  locked=true;
+  await stopRec();stopCam();
+  try{await Promise.all([...pend])}catch(e){}
+  MK=null;if(mkRaw)mkRaw.fill(0);mkRaw=null;
+  turl.forEach(u=>URL.revokeObjectURL(u));turl.clear();if(vUrl){URL.revokeObjectURL(vUrl);vUrl=null}
+  items=[];folders=[];viewList=[];picked.clear();selMode=false;
+  $('grid').innerHTML='';$('stage').innerHTML='';$('tabs').innerHTML='';$('last').innerHTML='';
+  $('view').hidden=true;$('camView').hidden=true;$('dlg').hidden=true;$('box').innerHTML='';
+  lkShow('unlock');
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){if(away)return;lock()}
+  else if(away){clearTimeout(awayT);awayT=setTimeout(()=>away=false,1500)}
+});
+window.addEventListener('pagehide',()=>{if(!away)lock()});
+$('lockBtn').onclick=lock;
+
+/* ===== 読み込み ===== */
+async function loadAll(){
+  const [its,fs]=await Promise.all([getAll('items'),getAll('folders')]);
+  folders=[];for(const f of fs){try{folders.push({id:f.id,created:f.created,name:td.decode(await decBuf(f.iv,f.ct))})}catch(e){}}
+  items=its;
+  for(const it of its){try{turl.set(it.id,URL.createObjectURL(new Blob([await decBuf(it.tiv,it.tct)],{type:'image/jpeg'})))}catch(e){}}
+}
+async function usage(){try{const u=await navigator.storage.estimate();const mb=x=>(x/1048576).toFixed(0);$('usage').textContent='使用量 '+mb(u.usage||0)+' MB / 空き目安 '+mb((u.quota||0)-(u.usage||0))+' MB'}catch(e){}}
+
+/* ===== サムネイル ===== */
+function crop(src,w,h){const S=360,k=Math.max(S/w,S/h),c=document.createElement('canvas');c.width=S;c.height=S;const dw=w*k,dh=h*k;c.getContext('2d').drawImage(src,(S-dw)/2,(S-dh)/2,dw,dh);return new Promise(r=>c.toBlob(r,'image/jpeg',.8))}
+function blank(){const c=document.createElement('canvas');c.width=c.height=36;const g=c.getContext('2d');g.fillStyle='#333';g.fillRect(0,0,36,36);return new Promise(r=>c.toBlob(r,'image/jpeg',.8))}
+async function imgThumb(blob){try{const b=await createImageBitmap(blob);return await crop(b,b.width,b.height)||blank()}catch(e){return blank()}}
+function videoInfo(blob){return new Promise(res=>{const v=document.createElement('video'),u=URL.createObjectURL(blob);let done=false;const fin=async ok=>{if(done)return;done=true;let t=null;try{if(ok&&v.videoWidth)t=await crop(v,v.videoWidth,v.videoHeight)}catch(e){}URL.revokeObjectURL(u);res({thumb:t||await blank(),dur:isFinite(v.duration)?v.duration:0})};v.muted=true;v.playsInline=true;v.preload='auto';v.onloadeddata=()=>{try{v.currentTime=Math.min(.1,(v.duration||1)/2)}catch(e){fin(true)}};v.onseeked=()=>fin(true);v.onerror=()=>fin(false);setTimeout(()=>fin(true),4000);v.src=u})}
+function frameNow(){const v=$('video');if(!v.videoWidth)return Promise.resolve(null);return crop(v,v.videoWidth,v.videoHeight)}
+
+/* ===== 保存 ===== */
+const curFolder=()=>(cur==='all'||cur==='fav'||cur==='none')?null:cur;
+function saveItem(blob,kind,opt){return track((async()=>{
+  const key=MK;if(!key)throw new Error('locked');
+  opt=opt||{};let th=opt.thumb,dur=opt.dur||0;
+  if(!th){if(kind==='video'){const i=await videoInfo(blob);th=i.thumb;dur=dur||i.dur}else th=await imgThumb(blob)}
+  const t=await encBuf(await th.arrayBuffer(),key),b=await encBuf(await blob.arrayBuffer(),key);
+  const it={id:uid(),created:opt.created||Date.now(),folder:curFolder(),fav:cur==='fav',kind,mime:blob.type||(kind==='video'?'video/mp4':'image/jpeg'),dur,size:blob.size,tiv:t.iv,tct:t.ct};
+  await put('blobs',{id:it.id,iv:b.iv,ct:b.ct});await put('items',it);
+  items.push(it);turl.set(it.id,URL.createObjectURL(th));return it;
+})())}
+async function addFiles(list){let n=0;for(const f of list){const k=f.type&&f.type.startsWith('video/')?'video':f.type&&f.type.startsWith('image/')?'image':null;if(!k)continue;try{await saveItem(f,k,{created:list.length>1&&f.lastModified?f.lastModified:Date.now()});n++}catch(e){if(!locked)toast('保存できませんでした（容量不足の可能性）')}}if(n&&!locked){render();toast(n+'件を保存しました')}}
+async function openBlob(it){const r=await get('blobs',it.id);return new Blob([await decBuf(r.iv,r.ct)],{type:it.mime})}
+
+/* ===== 一覧 ===== */
+const fmtDur=s=>{s=Math.round(s||0);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+function shown(){let a=items;if(cur==='fav')a=a.filter(p=>p.fav);else if(cur==='none')a=a.filter(p=>!p.folder);else if(cur!=='all')a=a.filter(p=>p.folder===cur);return a.slice().sort((x,y)=>y.created-x.created)}
+function fname(id){return id==='all'?'すべて':id==='fav'?'お気に入り':id==='none'?'未分類':(folders.find(f=>f.id===id)||{}).name||''}
+function render(){
+  if(locked)return;
+  if(cur!=='all'&&cur!=='fav'&&cur!=='none'&&!folders.some(f=>f.id===cur))cur='all';
+  const tabs=[['all','すべて'],['fav','♥ お気に入り'],['none','未分類'],...folders.slice().sort((a,b)=>a.created-b.created).map(f=>[f.id,f.name])];
+  $('tabs').innerHTML=tabs.map(([id,n])=>`<button class="tab" data-id="${esc(id)}" aria-pressed="${id===cur}">${esc(n)}</button>`).join('')+'<button class="tab add" id="addF">＋ 新しいフォルダ</button>';
+  $('title').textContent=selMode?picked.size+'件を選択中':fname(cur);
+  const list=shown();viewList=list;
+  $('count').textContent=list.length+'件';
+  $('fbar').hidden=!folders.some(f=>f.id===cur)||selMode;
+  $('empty').hidden=list.length>0;
+  $('grid').innerHTML=list.map((p,i)=>{const on=picked.has(p.id);return`<button class="cell${on?' on':''}" data-i="${i}" aria-label="${p.kind==='video'?'動画':'写真'} ${i+1}"><img src="${turl.get(p.id)||''}" alt="" loading="lazy">${p.kind==='video'?`<span class="d">${fmtDur(p.dur)}</span>`:''}${p.fav?'<span class="h">♥</span>':''}${on?'<span class="c">●</span>':''}</button>`}).join('');
+  $('sel').textContent=selMode?'完了':'選択';
+  $('pick').textContent=selMode?'操作':'取り込む';
+  usage();
+}
+
+/* ===== ダイアログ ===== */
+function toast(t){const e=$('toast');e.textContent=t;e.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>e.hidden=true,2400)}
+function dialog(html,bind){const d=$('dlg');$('box').innerHTML=html;d.hidden=false;const close=()=>{d.hidden=true;$('box').innerHTML=''};d.onclick=e=>{if(e.target===d)close()};bind(close);const i=$('box').querySelector('input');if(i)i.focus()}
+function ask(title,msg,okText,danger){return new Promise(res=>dialog(`<h2>${esc(title)}</h2><p>${esc(msg)}</p><div class="acts"><button id="dc">キャンセル</button><button id="do" class="${danger?'danger':'ok'}">${esc(okText)}</button></div>`,close=>{$('dc').onclick=()=>{close();res(false)};$('do').onclick=()=>{close();res(true)}}))}
+function askName(title,val){return new Promise(res=>dialog(`<h2>${esc(title)}</h2><input type="text" id="dn" maxlength="30" value="${esc(val||'')}" placeholder="例：旅行、仕事、レシート"><div class="acts"><button id="dc">キャンセル</button><button id="do" class="ok">OK</button></div>`,close=>{const go=()=>{const v=$('dn').value.trim();close();res(v||null)};$('dc').onclick=()=>{close();res(null)};$('do').onclick=go;$('dn').onkeydown=e=>{if(e.key==='Enter')go()}}))}
+function pickFolder(){return new Promise(res=>dialog(`<h2>移動先のフォルダ</h2><div class="opts"><button data-f="">未分類</button>${folders.map(f=>`<button data-f="${esc(f.id)}">${esc(f.name)}</button>`).join('')}<button data-new="1">＋ 新しいフォルダを作って移動</button></div><div class="acts"><button id="dc">キャンセル</button></div>`,close=>{$('dc').onclick=()=>{close();res(undefined)};$('box').querySelectorAll('.opts button').forEach(b=>b.onclick=async()=>{close();if(b.dataset.new){const f=await newFolder();res(f?f.id:undefined)}else res(b.dataset.f||null)})}))}
+
+async function saveFolder(f){const e=await encBuf(te.encode(f.name));await put('folders',{id:f.id,created:f.created,iv:e.iv,ct:e.ct})}
+async function newFolder(){const n=await askName('新しいフォルダ');if(!n||locked)return null;const f={id:'f'+uid(),name:n,created:Date.now()};await saveFolder(f);folders.push(f);render();return f}
+async function moveItems(ids,fid){for(const p of items)if(ids.includes(p.id)){p.folder=fid;await put('items',p)}}
+async function delItems(ids){for(const id of ids){await del('blobs',id);await del('items',id);const u=turl.get(id);if(u)URL.revokeObjectURL(u);turl.delete(id)}items=items.filter(p=>!ids.includes(p.id))}
+
+/* 共有シート →「画像を保存」「ビデオを保存」で写真アプリへ。送り先はユーザーが選んだ場合のみ */
+async function shareItems(list){
+  toast('準備中…');
+  try{
+    const files=[];for(const it of list){const b=await openBlob(it);const ext=it.kind==='video'?(it.mime.includes('webm')?'webm':'mp4'):(it.mime.includes('png')?'png':'jpg');const d=new Date(it.created);const p=n=>String(n).padStart(2,'0');files.push(new File([b],`${it.kind==='video'?'VID':'IMG'}_${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}_${files.length}.${ext}`,{type:it.mime}))}
+    if(navigator.canShare&&navigator.canShare({files})){away=true;try{await navigator.share({files})}finally{setTimeout(()=>away=false,800)}$('toast').hidden=true;return}
+  }catch(e){if(e&&e.name==='AbortError'){$('toast').hidden=true;return}}
+  toast('この環境では共有できません。写真は長押しで保存できます');
+}
+
+/* ===== カメラ ===== */
+async function startCam(){
+  stopCam();$('cmsg').hidden=true;
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){camFail('このブラウザではカメラを直接使えません。右上の「標準カメラ」で撮影できます。');return}
+  const v=mode==='video'?{facingMode:{ideal:facing},width:{ideal:1920},height:{ideal:1080}}:{facingMode:{ideal:facing},width:{ideal:3840},height:{ideal:2160}};
+  try{
+    try{stream=await navigator.mediaDevices.getUserMedia({video:v,audio:mode==='video'})}
+    catch(e){if(mode!=='video')throw e;stream=await navigator.mediaDevices.getUserMedia({video:v,audio:false});toast('マイクが許可されていないため、音声なしで録画します')}
+    if($('camView').hidden||locked){stopCam();return}
+    const el=$('video');el.srcObject=stream;el.classList.toggle('mirror',facing==='user');await el.play().catch(()=>{});
+  }catch(e){camFail(e&&e.name==='NotAllowedError'?'カメラの使用が許可されていません。設定アプリ →「Safari」→「カメラ」を「許可」にしてから、アプリを開き直してください。':'カメラを起動できませんでした。右上の「標準カメラ」で撮影できます。')}
+}
+function camFail(t){$('cmsg').textContent=t;$('cmsg').hidden=false}
+function stopCam(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}$('video').srcObject=null}
+function camUi(){$('mPhoto').setAttribute('aria-pressed',mode==='photo');$('mVideo').setAttribute('aria-pressed',mode==='video');const s=$('snap');s.classList.toggle('vid',mode==='video');s.classList.toggle('rec',!!rec);const r=!!rec;$('mPhoto').disabled=$('mVideo').disabled=$('flip').disabled=$('sys').disabled=r;$('ctime').classList.toggle('rec',r);if(!r)$('ctime').textContent=mode==='video'?'0:00':''}
+function openCam(){$('camView').hidden=false;camUi();setLast(shown()[0]);startCam()}
+async function closeCam(){await stopRec();stopCam();$('camView').hidden=true;render()}
+function setLast(p){$('last').innerHTML=p&&turl.get(p.id)?`<img src="${turl.get(p.id)}" alt="">`:''}
+async function snapPhoto(){
+  const v=$('video');if(!stream||!v.videoWidth){toast('カメラの準備中です');return}
+  const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;const g=c.getContext('2d');
+  if(facing==='user'){g.translate(c.width,0);g.scale(-1,1)}
+  g.drawImage(v,0,0);
+  const f=$('flash');f.classList.add('go');requestAnimationFrame(()=>requestAnimationFrame(()=>f.classList.remove('go')));
+  const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',.92));
+  if(!blob){toast('撮影に失敗しました');return}
+  try{const p=await saveItem(blob,'image');setLast(p)}catch(e){toast('保存できませんでした（容量不足の可能性）')}
+}
+async function startRec(){
+  if(!stream||!window.MediaRecorder){toast('この端末では録画できません。「標準カメラ」で撮影できます');return}
+  const mime=['video/mp4;codecs=avc1','video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(t=>{try{return MediaRecorder.isTypeSupported(t)}catch(e){return false}})||'';
+  let r;try{r=new MediaRecorder(stream,mime?{mimeType:mime,videoBitsPerSecond:6e6}:{})}catch(e){toast('録画を開始できませんでした');return}
+  recThumb=await frameNow();
+  const chunks=[];r.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data)};
+  recDone=track(new Promise(res=>{r.onstop=async()=>{
+    clearInterval(recTimer);const dur=(Date.now()-recStart)/1000;rec=null;camUi();
+    const blob=new Blob(chunks,{type:(r.mimeType||mime||'video/mp4').split(';')[0]});
+    if(blob.size&&MK){try{const p=await saveItem(blob,'video',{dur,thumb:recThumb});if(!locked){setLast(p);toast('動画を保存しました')}}catch(e){toast('動画を保存できませんでした（容量不足の可能性）')}}
+    recThumb=null;res();
+  }}));
+  rec=r;recStart=Date.now();r.start(1000);camUi();
+  recTimer=setInterval(()=>{$('ctime').textContent=fmtDur((Date.now()-recStart)/1000)},500);
+}
+function stopRec(){if(rec&&rec.state!=='inactive'){try{rec.stop()}catch(e){}}return rec||recDone?(recDone||Promise.resolve()):Promise.resolve()}
+$('snap').onclick=()=>{if(mode==='photo')snapPhoto();else if(rec)stopRec();else startRec()};
+$('mPhoto').onclick=()=>{if(rec||mode==='photo')return;mode='photo';camUi();startCam()};
+$('mVideo').onclick=()=>{if(rec||mode==='video')return;mode='video';camUi();startCam()};
+$('flip').onclick=()=>{if(rec)return;facing=facing==='environment'?'user':'environment';startCam()};
+$('cclose').onclick=closeCam;
+$('openCam').onclick=openCam;
+$('sys').onclick=()=>{away=true;$('sysIn').click()};
+$('last').onclick=async()=>{if(!shown().length)return;await closeCam();openView(0)};
+$('sysIn').onchange=async e=>{away=false;const fs=[...e.target.files];e.target.value='';for(const f of fs){try{const p=await saveItem(f,f.type.startsWith('video/')?'video':'image');setLast(p)}catch(err){}}if(fs.length&&!locked)toast('保存しました')};
+$('lib').onchange=e=>{away=false;addFiles([...e.target.files]);e.target.value=''};
+
+/* ===== 閲覧 ===== */
+function openView(i){vIdx=i;$('view').hidden=false;showItem()}
+async function showItem(){
+  const it=viewList[vIdx];if(!it){closeView();return}
+  const st=$('stage');st.innerHTML='<span class="ld">復号中…</span>';
+  $('vinfo').textContent=new Date(it.created).toLocaleString('ja-JP',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})+'　'+(vIdx+1)+'/'+viewList.length;
+  $('vfav').textContent=it.fav?'♥':'♡';$('vprev').disabled=vIdx<=0;$('vnext').disabled=vIdx>=viewList.length-1;
+  const want=it.id;
+  try{const b=await openBlob(it);if(locked||viewList[vIdx]!==it||$('view').hidden)return;if(vUrl)URL.revokeObjectURL(vUrl);vUrl=URL.createObjectURL(b);
+    st.innerHTML=it.kind==='video'?`<video src="${vUrl}" controls playsinline></video>`:`<img src="${vUrl}" alt="">`;st.dataset.id=want}
+  catch(e){if(!locked)st.innerHTML='<span class="ld">開けませんでした</span>'}
+}
+function vGo(d){const t=vIdx+d;if(t<0||t>=viewList.length)return;vIdx=t;showItem()}
+function closeView(){$('view').hidden=true;$('stage').innerHTML='';if(vUrl){URL.revokeObjectURL(vUrl);vUrl=null}render()}
+let tx0=null;$('stage').addEventListener('touchstart',e=>{tx0=e.touches.length===1?[e.touches[0].clientX,e.touches[0].clientY]:null},{passive:true});
+$('stage').addEventListener('touchend',e=>{if(!tx0||e.target.tagName==='VIDEO')return;const t=e.changedTouches[0],dx=t.clientX-tx0[0],dy=t.clientY-tx0[1];if(Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*1.5)vGo(dx<0?1:-1);tx0=null});
+$('vclose').onclick=closeView;$('vprev').onclick=()=>vGo(-1);$('vnext').onclick=()=>vGo(1);
+$('vfav').onclick=async()=>{const p=viewList[vIdx];p.fav=!p.fav;await put('items',p);$('vfav').textContent=p.fav?'♥':'♡'};
+$('vshare').onclick=()=>shareItems([viewList[vIdx]]);
+$('vmove').onclick=async()=>{const p=viewList[vIdx];const f=await pickFolder();if(f===undefined)return;await moveItems([p.id],f);toast('「'+fname(f||'none')+'」へ移動しました')};
+$('vdel').onclick=async()=>{const p=viewList[vIdx];if(!await ask('削除しますか？','この'+(p.kind==='video'?'動画':'写真')+'を端末から完全に削除します。元に戻せません。','削除',true))return;await delItems([p.id]);closeView();toast('削除しました')};
+document.addEventListener('keydown',e=>{if(!$('view').hidden){if(e.key==='ArrowLeft')vGo(-1);if(e.key==='ArrowRight')vGo(1);if(e.key==='Escape')closeView()}});
+
+/* ===== 一覧の操作 ===== */
+$('pick').onclick=()=>{if(!selMode){away=true;$('lib').click();return}if(!picked.size){toast('写真・動画を選んでください');return}
+  const ids=[...picked];
+  dialog(`<h2>${ids.length}件を選択中</h2><div class="opts"><button id="ps">共有・写真アプリに保存</button><button id="pm">フォルダへ移動</button><button id="pf">お気に入りにする</button><button id="pd" style="color:var(--acc)">削除</button></div><div class="acts"><button id="dc">キャンセル</button></div>`,close=>{
+    $('dc').onclick=close;
+    $('ps').onclick=async()=>{close();await shareItems(items.filter(p=>ids.includes(p.id)))};
+    $('pm').onclick=async()=>{close();const f=await pickFolder();if(f===undefined)return;await moveItems(ids,f);done('移動しました')};
+    $('pf').onclick=async()=>{close();for(const p of items)if(ids.includes(p.id)){p.fav=true;await put('items',p)}done('お気に入りにしました')};
+    $('pd').onclick=async()=>{close();if(await ask('削除しますか？',ids.length+'件をこの端末から完全に削除します。元に戻せません。','削除',true)){await delItems(ids);done('削除しました')}};
+  })};
+function done(t){selMode=false;picked.clear();render();toast(t)}
+$('sel').onclick=()=>{selMode=!selMode;picked.clear();render()};
+$('tabs').onclick=async e=>{const b=e.target.closest('button');if(!b)return;if(b.id==='addF'){const f=await newFolder();if(f){cur=f.id;render()}return}cur=b.dataset.id;picked.clear();render()};
+$('grid').onclick=e=>{const b=e.target.closest('.cell');if(!b)return;const p=viewList[+b.dataset.i];if(selMode){picked.has(p.id)?picked.delete(p.id):picked.add(p.id);render()}else openView(+b.dataset.i)};
+$('renameF').onclick=async()=>{const f=folders.find(x=>x.id===cur);const n=await askName('フォルダ名を変更',f.name);if(n){f.name=n;await saveFolder(f);render()}};
+$('delF').onclick=async()=>{const f=folders.find(x=>x.id===cur);if(!await ask('「'+f.name+'」を削除','フォルダだけを削除します。中の写真・動画は「未分類」に移ります。','フォルダを削除',true))return;await moveItems(items.filter(p=>p.folder===f.id).map(p=>p.id),null);await del('folders',f.id);folders=folders.filter(x=>x.id!==f.id);cur='all';render()};
+
+/* ===== 設定 ===== */
+$('setBtn').onclick=()=>{
+  const on=!!vault.face;
+  dialog(`<h2>設定</h2><div class="opts"><button id="sFace">Face IDで解除：${on?'オン（タップでオフ）':'オフ（タップで設定）'}</button><button id="sPw">パスワードを変更</button><button id="sReset" style="color:var(--acc)">すべて削除して初期化</button></div><p>写真・動画・フォルダ名はAES-256で暗号化して、この端末の中だけに保存しています。アプリを閉じると自動でロックされます。</p><div class="acts"><button id="dc">閉じる</button></div>`,close=>{
+    $('dc').onclick=close;
+    $('sFace').onclick=async()=>{close();if(on){if(await ask('Face IDをオフにしますか？','次からはパスワードで解除します。','オフにする')){vault.face=null;await put('meta',vault);toast('Face IDをオフにしました')}}else{try{await faceEnable();toast('Face IDを設定しました')}catch(e){toast(faceErr(e))}}};
+    $('sPw').onclick=()=>{close();changePw()};
+    $('sReset').onclick=()=>{close();resetAll('すべての写真・動画・フォルダとパスワードを削除して、最初の状態に戻します。')};
+  })};
+function changePw(){dialog(`<h2>パスワードを変更</h2><input type="password" id="c0" placeholder="今のパスワード" autocomplete="current-password"><input type="password" id="c1" placeholder="新しいパスワード（6文字以上）" autocomplete="new-password"><input type="password" id="c2" placeholder="新しいパスワードをもう一度" autocomplete="new-password"><p id="cm"></p><div class="acts"><button id="dc">キャンセル</button><button id="do" class="ok">変更</button></div>`,close=>{
+  $('dc').onclick=close;
+  $('do').onclick=async()=>{const m=$('cm'),a=$('c0').value,b=$('c1').value;
+    if(b.length<6){m.textContent='新しいパスワードは6文字以上にしてください';return}
+    if(b!==$('c2').value){m.textContent='新しいパスワードが一致しません';return}
+    m.textContent='確認中…';
+    try{await unwrap(await pwKey(a,vault.salt,vault.iter),vault.pw)}catch(e){m.textContent='今のパスワードが違います';return}
+    const salt=rnd(16);vault.pw=await wrap(await pwKey(b,salt,ITER),mkRaw);vault.salt=salt;vault.iter=ITER;await put('meta',vault);close();toast('パスワードを変更しました')};
+})}
+function resetAll(msg){dialog(`<h2>すべて削除して初期化</h2><p>${esc(msg)}元に戻せません。続けるには「削除」と入力してください。</p><input type="text" id="rz" placeholder="削除"><div class="acts"><button id="dc">キャンセル</button><button id="do" class="danger">初期化</button></div>`,close=>{
+  $('dc').onclick=close;
+  $('do').onclick=()=>{if($('rz').value.trim()!=='削除'){$('rz').focus();return}close();locked=true;MK=null;try{db.close()}catch(e){}const r=indexedDB.deleteDatabase('localcam-secure');r.onsuccess=r.onerror=r.onblocked=()=>location.reload()};
+})}
+
+/* ===== 起動 ===== */
+(async()=>{
+  if(!window.crypto||!crypto.subtle){$('lkMsg').textContent='この環境では暗号化が使えません。https:// のページで開いてください。';$('lkMsg').className='err';return}
+  db=await openDB();
+  if(!db){$('lkMsg').textContent='保存領域が使えません。プライベートブラウズを解除するか、ホーム画面から開いてください。';$('lkMsg').className='err';return}
+  try{vault=await get('meta','vault')}catch(e){}
+  try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
+  lkShow(vault?'unlock':'setup');
+  if('serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost'))navigator.serviceWorker.register('sw.js').catch(()=>{});
+})();
+}
+</script>
+</body>
+</html>
