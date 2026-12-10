@@ -146,6 +146,8 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events
 .big.alt{background:var(--card);color:var(--ink)}
 .link{color:var(--sub);font-size:13px;text-decoration:underline}
 
+/* 離れている間の目隠し */
+.curtain{position:fixed;inset:0;z-index:120;background:var(--bg)}
 /* ダイアログ */
 .dlg{position:fixed;inset:0;z-index:150;background:rgba(0,0,0,.6);display:grid;place-items:end center;padding:16px}
 .box{width:min(420px,100%);background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:18px;padding:18px;margin-bottom:env(safe-area-inset-bottom);display:grid;gap:10px}
@@ -215,6 +217,7 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events
   </div>
 </div>
 
+<div class="curtain" id="curtain" hidden></div>
 <div class="dlg" id="dlg" hidden><div class="box" id="box"></div></div>
 
 <script>
@@ -228,7 +231,7 @@ const ITER=300000;
 let db=null,vault=null,MK=null,mkRaw=null,locked=true,busy=false;
 let items=[],folders=[],turl=new Map(),cur='all',selMode=false,picked=new Set(),viewList=[],vIdx=0,vUrl=null;
 let away=false,awayT=0;const pend=new Set();
-const prefs={night:false,dim:false};try{Object.assign(prefs,JSON.parse(localStorage.getItem('tiles-prefs')||'{}'))}catch(e){}
+const prefs={night:false,dim:false,grace:5};try{Object.assign(prefs,JSON.parse(localStorage.getItem('tiles-prefs')||'{}'))}catch(e){}
 const savePrefs=()=>{try{localStorage.setItem('tiles-prefs',JSON.stringify(prefs))}catch(e){}};
 let blkT=0;
 let zoom=1,lens='wide',hw=null,digital=1,uwId=null,wideId=null,zTimer=0,cv=null,cvLoop=0;
@@ -326,11 +329,23 @@ async function lock(){
   items=[];folders=[];viewList=[];picked.clear();selMode=false;
   $('grid').innerHTML='';$('stage').innerHTML='';$('tabs').innerHTML='';$('last').innerHTML='';
   $('view').hidden=true;$('camView').hidden=true;$('dlg').hidden=true;$('box').innerHTML='';
-  lkShow('unlock');
+  $('curtain').hidden=true;lkShow('unlock');
 }
+/* 離れてから prefs.grace 秒以内に戻ればロックしない。離れている間は中身を隠す */
+let hidAt=0,graceT=0;
 document.addEventListener('visibilitychange',()=>{
-  if(document.hidden){if(away)return;lock()}
-  else if(away){clearTimeout(awayT);awayT=setTimeout(()=>away=false,1500)}
+  if(document.hidden){
+    if(away||locked)return;
+    hidAt=Date.now();$('curtain').hidden=false;
+    const g=(+prefs.grace||0)*1000;
+    if(!g){lock();return}
+    clearTimeout(graceT);graceT=setTimeout(()=>{if(document.hidden)lock()},g);
+  }else{
+    clearTimeout(graceT);
+    if(away){clearTimeout(awayT);awayT=setTimeout(()=>away=false,1500)}
+    if(!locked&&hidAt&&Date.now()-hidAt>=(+prefs.grace||0)*1000)lock();
+    hidAt=0;$('curtain').hidden=true;
+  }
 });
 window.addEventListener('pagehide',()=>{if(!away)lock()});
 $('lockBtn').onclick=lock;
@@ -570,14 +585,16 @@ $('delF').onclick=async()=>{const f=folders.find(x=>x.id===cur);if(!await ask('�
 /* ===== 設定 ===== */
 $('setBtn').onclick=()=>{
   const on=!!vault.face;
-  dialog(`<h2>設定</h2><div class="opts"><button id="sFace">Face IDで解除：${on?'オン（タップでオフ）':'オフ（タップで設定）'}</button><button id="sNight">ナイトモード：${prefs.night?'オン':'オフ'}</button><button id="sDim">録画中に画面を黒くする：${prefs.dim?'オン':'オフ'}</button><button id="sPw">パスワードを変更</button><button id="sReset" style="color:var(--acc)">すべて削除して初期化</button></div><p>写真・動画・フォルダ名はAES-256で暗号化して、この端末の中だけに保存しています。アプリを閉じると自動でロックされます。</p><div class="acts"><button id="dc">閉じる</button></div>`,close=>{
+  dialog(`<h2>設定</h2><div class="opts"><button id="sFace">Face IDで解除：${on?'オン（タップでオフ）':'オフ（タップで設定）'}</button><button id="sNight">ナイトモード：${prefs.night?'オン':'オフ'}</button><button id="sDim">録画中に画面を黒くする：${prefs.dim?'オン':'オフ'}</button><button id="sGrace">ロックまでの猶予：${graceLabel()}</button><button id="sPw">パスワードを変更</button><button id="sReset" style="color:var(--acc)">すべて削除して初期化</button></div><p>写真・動画・フォルダ名はAES-256で暗号化して、この端末の中だけに保存しています。アプリから離れると、設定した猶予のあと自動でロックされます。</p><div class="acts"><button id="dc">閉じる</button></div>`,close=>{
     $('dc').onclick=close;
     $('sFace').onclick=async()=>{close();if(on){if(await ask('Face IDをオフにしますか？','次からはパスワードで解除します。','オフにする')){vault.face=null;await put('meta',vault);toast('Face IDをオフにしました')}}else{try{await faceEnable();toast('Face IDを設定しました')}catch(e){toast(faceErr(e))}}};
     $('sNight').onclick=()=>{prefs.night=!prefs.night;savePrefs();$('sNight').textContent='ナイトモード：'+(prefs.night?'オン':'オフ');toast(prefs.night?'カメラ画面を赤く暗い表示にします':'ナイトモードをオフにしました')};
     $('sDim').onclick=()=>{prefs.dim=!prefs.dim;savePrefs();$('sDim').textContent='録画中に画面を黒くする：'+(prefs.dim?'オン':'オフ');toast(prefs.dim?'録画を始めると画面が黒くなります。タップで4秒間表示':'録画中の暗転をオフにしました')};
+    $('sGrace').onclick=()=>{const o=[0,5,30];prefs.grace=o[(o.indexOf(+prefs.grace)+1)%o.length];savePrefs();$('sGrace').textContent='ロックまでの猶予：'+graceLabel();toast(prefs.grace?'アプリから離れて'+prefs.grace+'秒たつとロックします':'アプリから離れたらすぐロックします')};
     $('sPw').onclick=()=>{close();changePw()};
     $('sReset').onclick=()=>{close();resetAll('すべての写真・動画・フォルダとパスワードを削除して、最初の状態に戻します。')};
   })};
+function graceLabel(){return +prefs.grace?prefs.grace+'秒':'すぐ'}
 function changePw(){dialog(`<h2>パスワードを変更</h2><input type="password" id="c0" placeholder="今のパスワード" autocomplete="current-password"><input type="password" id="c1" placeholder="新しいパスワード（6文字以上）" autocomplete="new-password"><input type="password" id="c2" placeholder="新しいパスワードをもう一度" autocomplete="new-password"><p id="cm"></p><div class="acts"><button id="dc">キャンセル</button><button id="do" class="ok">変更</button></div>`,close=>{
   $('dc').onclick=close;
   $('do').onclick=async()=>{const m=$('cm'),a=$('c0').value,b=$('c1').value;
