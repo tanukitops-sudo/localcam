@@ -8,11 +8,11 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="ローカルカメラ">
+<meta name="apple-mobile-web-app-title" content="Tiles">
 <meta name="theme-color" content="#0e0d0c">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<title>ローカルカメラ</title>
+<title>Tiles</title>
 <style>
 :root{--bg:#0e0d0c;--ink:#f3f0ea;--sub:#9a938a;--card:#1c1a18;--line:#2c2925;--acc:#e8462b}
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
@@ -87,6 +87,19 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events
 .last img{width:100%;height:100%;object-fit:cover;display:block}
 .flip{justify-self:end;width:52px;height:52px;border-radius:50%;background:rgba(255,255,255,.14);font-size:13px}
 
+/* ナイトモード（赤く暗い表示） */
+.cam.night{color:#8a2418}
+.cam.night .vf video{filter:brightness(.42) sepia(1) saturate(4) hue-rotate(-45deg)}
+.cam.night .ctop button,.cam.night .modes button{color:#7a1f15}
+.cam.night .modes button[aria-pressed=true]{color:#c0392b}
+.cam.night .cbot .shutter{border-color:#6b1a12}
+.cam.night .cbot .shutter span{background:#5a150e}
+.cam.night .cbot .shutter.vid span{background:#8a2418}
+.cam.night .flip{background:rgba(120,30,20,.25);color:#7a1f15}
+.cam.night .ctime.rec{background:#4a120c;color:#c0392b}
+.cam.night .last{opacity:.35}
+/* 録画中の暗転 */
+.blk{position:absolute;inset:0;z-index:5;background:#000}
 /* 閲覧 */
 .view{position:fixed;inset:0;z-index:30;background:#000;color:#fff;display:flex;flex-direction:column}
 .vtop,.vbot{display:flex;justify-content:space-between;align-items:center;padding:calc(6px + env(safe-area-inset-top)) 12px 6px;font-size:14px}
@@ -100,9 +113,12 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events
 /* ロック画面 */
 .lockv{position:fixed;inset:0;z-index:100;background:var(--bg);display:grid;place-items:center;padding:24px 20px calc(24px + env(safe-area-inset-bottom))}
 .lk{width:min(380px,100%);display:grid;gap:12px;text-align:center}
-.mark{width:96px;height:72px;margin:0 auto 6px;border:5px solid var(--ink);border-radius:16px;position:relative}
-.mark::before{content:"";position:absolute;width:38px;height:12px;top:-12px;left:24px;background:var(--ink);border-radius:5px 5px 0 0}
-.mark::after{content:"";position:absolute;inset:14px 28px;border-radius:50%;background:var(--acc)}
+.mark{width:88px;height:88px;margin:0 auto 6px;display:grid;grid-template-columns:1fr 1fr;border-radius:20px;overflow:hidden;background:#f6f1e6;padding:13px}
+.mark i{display:block}
+.mark i:nth-child(1){background:#e8462b;border-top-left-radius:100%}
+.mark i:nth-child(2){background:radial-gradient(circle,#f6f1e6 0 34%,#1e3a8a 35%)}
+.mark i:nth-child(3){background:#ffc400}
+.mark i:nth-child(4){background:#149678;border-bottom-right-radius:100%}
 .lk h1{font-size:28px;white-space:normal}
 .lk p{margin:0;color:var(--sub);font-size:14px}
 .lk p.err{color:#ff7a66}
@@ -148,6 +164,7 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events
 <div class="toast" id="toast" hidden></div>
 
 <div class="cam" id="camView" hidden>
+  <div class="blk" id="blk" hidden></div>
   <div class="ctop"><button id="cclose">閉じる</button><span class="ctime" id="ctime"></span><button class="r" id="sys">標準カメラ</button></div>
   <div class="vf"><video id="video" playsinline muted autoplay></video><div class="flash" id="flash"></div><div class="cmsg" id="cmsg" hidden></div></div>
   <div class="modes"><button id="mPhoto" aria-pressed="true">写真</button><button id="mVideo" aria-pressed="false">ビデオ</button></div>
@@ -166,8 +183,8 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events
 
 <div class="lockv" id="lockv">
   <div class="lk">
-    <div class="mark"></div>
-    <h1 id="lkTitle">ローカルカメラ</h1>
+    <div class="mark"><i></i><i></i><i></i><i></i></div>
+    <h1 id="lkTitle">Tiles</h1>
     <p id="lkMsg">読み込み中…</p>
     <form id="lkForm" hidden>
       <input type="password" id="pw1" placeholder="パスワード" autocomplete="current-password">
@@ -192,6 +209,9 @@ const ITER=300000;
 let db=null,vault=null,MK=null,mkRaw=null,locked=true,busy=false;
 let items=[],folders=[],turl=new Map(),cur='all',selMode=false,picked=new Set(),viewList=[],vIdx=0,vUrl=null;
 let away=false,awayT=0;const pend=new Set();
+const prefs={night:false,dim:false};try{Object.assign(prefs,JSON.parse(localStorage.getItem('tiles-prefs')||'{}'))}catch(e){}
+const savePrefs=()=>{try{localStorage.setItem('tiles-prefs',JSON.stringify(prefs))}catch(e){}};
+let blkT=0;
 let stream=null,facing='environment',mode='photo',rec=null,recDone=null,recStart=0,recTimer=0,recThumb=null,lastUrl=null;
 
 /* ===== 保存（IndexedDB：端末内のみ） ===== */
@@ -215,7 +235,7 @@ const decBuf=(iv,ct)=>crypto.subtle.decrypt({name:'AES-GCM',iv},MK,ct);
 function lkShow(kind,msg,err){
   $('lockv').hidden=false;$('lkForm').hidden=false;
   const setup=kind==='setup';
-  $('lkTitle').textContent=setup?'パスワードを決める':'ローカルカメラ';
+  $('lkTitle').textContent=setup?'パスワードを決める':'Tiles';
   $('pw1').value='';$('pw2').value='';$('pw2').hidden=!setup;
   $('pw1').placeholder=setup?'新しいパスワード（6文字以上）':'パスワード';
   $('pw1').autocomplete=setup?'new-password':'current-password';
@@ -264,7 +284,7 @@ async function faceGet(cid,psalt){
 async function faceEnable(){
   if(!window.PublicKeyCredential||!navigator.credentials)throw Object.assign(new Error(''),{name:'NoPRF'});
   const psalt=rnd(32);away=true;let cred;
-  try{cred=await navigator.credentials.create({publicKey:{rp:{name:'ローカルカメラ'},user:{id:rnd(16),name:'localcam',displayName:'ローカルカメラ'},challenge:rnd(32),pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],authenticatorSelection:{authenticatorAttachment:'platform',residentKey:'preferred',userVerification:'required'},timeout:60000,extensions:{prf:{eval:{first:psalt}}}}})}finally{away=false}
+  try{cred=await navigator.credentials.create({publicKey:{rp:{name:'Tiles'},user:{id:rnd(16),name:'localcam',displayName:'Tiles'},challenge:rnd(32),pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],authenticatorSelection:{authenticatorAttachment:'platform',residentKey:'preferred',userVerification:'required'},timeout:60000,extensions:{prf:{eval:{first:psalt}}}}})}finally{away=false}
   const ext=cred.getClientExtensionResults();
   if(!ext.prf||ext.prf.enabled===false)throw Object.assign(new Error(''),{name:'NoPRF'});
   const cid=new Uint8Array(cred.rawId);
@@ -381,9 +401,9 @@ async function startCam(){
 }
 function camFail(t){$('cmsg').textContent=t;$('cmsg').hidden=false}
 function stopCam(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}$('video').srcObject=null}
-function camUi(){$('mPhoto').setAttribute('aria-pressed',mode==='photo');$('mVideo').setAttribute('aria-pressed',mode==='video');const s=$('snap');s.classList.toggle('vid',mode==='video');s.classList.toggle('rec',!!rec);const r=!!rec;$('mPhoto').disabled=$('mVideo').disabled=$('flip').disabled=$('sys').disabled=r;$('ctime').classList.toggle('rec',r);if(!r)$('ctime').textContent=mode==='video'?'0:00':''}
+function camUi(){$('camView').classList.toggle('night',!!prefs.night);$('mPhoto').setAttribute('aria-pressed',mode==='photo');$('mVideo').setAttribute('aria-pressed',mode==='video');const s=$('snap');s.classList.toggle('vid',mode==='video');s.classList.toggle('rec',!!rec);const r=!!rec;$('mPhoto').disabled=$('mVideo').disabled=$('flip').disabled=$('sys').disabled=r;$('ctime').classList.toggle('rec',r);if(!r)$('ctime').textContent=mode==='video'?'0:00':''}
 function openCam(){$('camView').hidden=false;camUi();setLast(shown()[0]);startCam()}
-async function closeCam(){await stopRec();stopCam();$('camView').hidden=true;render()}
+async function closeCam(){await stopRec();blkOff();stopCam();$('camView').hidden=true;render()}
 function setLast(p){$('last').innerHTML=p&&turl.get(p.id)?`<img src="${turl.get(p.id)}" alt="">`:''}
 async function snapPhoto(){
   const v=$('video');if(!stream||!v.videoWidth){toast('カメラの準備中です');return}
@@ -402,14 +422,17 @@ async function startRec(){
   recThumb=await frameNow();
   const chunks=[];r.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data)};
   recDone=track(new Promise(res=>{r.onstop=async()=>{
-    clearInterval(recTimer);const dur=(Date.now()-recStart)/1000;rec=null;camUi();
+    clearInterval(recTimer);blkOff();const dur=(Date.now()-recStart)/1000;rec=null;camUi();
     const blob=new Blob(chunks,{type:(r.mimeType||mime||'video/mp4').split(';')[0]});
     if(blob.size&&MK){try{const p=await saveItem(blob,'video',{dur,thumb:recThumb});if(!locked){setLast(p);toast('動画を保存しました')}}catch(e){toast('動画を保存できませんでした（容量不足の可能性）')}}
     recThumb=null;res();
   }}));
-  rec=r;recStart=Date.now();r.start(1000);camUi();
+  rec=r;recStart=Date.now();r.start(1000);camUi();if(prefs.dim)blkOn();
   recTimer=setInterval(()=>{$('ctime').textContent=fmtDur((Date.now()-recStart)/1000)},500);
 }
+function blkOn(){clearTimeout(blkT);$('blk').hidden=false}
+function blkOff(){clearTimeout(blkT);$('blk').hidden=true}
+$('blk').onclick=()=>{$('blk').hidden=true;clearTimeout(blkT);blkT=setTimeout(()=>{if(rec&&prefs.dim)blkOn()},4000)};
 function stopRec(){if(rec&&rec.state!=='inactive'){try{rec.stop()}catch(e){}}return rec||recDone?(recDone||Promise.resolve()):Promise.resolve()}
 $('snap').onclick=()=>{if(mode==='photo')snapPhoto();else if(rec)stopRec();else startRec()};
 $('mPhoto').onclick=()=>{if(rec||mode==='photo')return;mode='photo';camUi();startCam()};
@@ -465,9 +488,11 @@ $('delF').onclick=async()=>{const f=folders.find(x=>x.id===cur);if(!await ask('�
 /* ===== 設定 ===== */
 $('setBtn').onclick=()=>{
   const on=!!vault.face;
-  dialog(`<h2>設定</h2><div class="opts"><button id="sFace">Face IDで解除：${on?'オン（タップでオフ）':'オフ（タップで設定）'}</button><button id="sPw">パスワードを変更</button><button id="sReset" style="color:var(--acc)">すべて削除して初期化</button></div><p>写真・動画・フォルダ名はAES-256で暗号化して、この端末の中だけに保存しています。アプリを閉じると自動でロックされます。</p><div class="acts"><button id="dc">閉じる</button></div>`,close=>{
+  dialog(`<h2>設定</h2><div class="opts"><button id="sFace">Face IDで解除：${on?'オン（タップでオフ）':'オフ（タップで設定）'}</button><button id="sNight">ナイトモード：${prefs.night?'オン':'オフ'}</button><button id="sDim">録画中に画面を黒くする：${prefs.dim?'オン':'オフ'}</button><button id="sPw">パスワードを変更</button><button id="sReset" style="color:var(--acc)">すべて削除して初期化</button></div><p>写真・動画・フォルダ名はAES-256で暗号化して、この端末の中だけに保存しています。アプリを閉じると自動でロックされます。</p><div class="acts"><button id="dc">閉じる</button></div>`,close=>{
     $('dc').onclick=close;
     $('sFace').onclick=async()=>{close();if(on){if(await ask('Face IDをオフにしますか？','次からはパスワードで解除します。','オフにする')){vault.face=null;await put('meta',vault);toast('Face IDをオフにしました')}}else{try{await faceEnable();toast('Face IDを設定しました')}catch(e){toast(faceErr(e))}}};
+    $('sNight').onclick=()=>{prefs.night=!prefs.night;savePrefs();$('sNight').textContent='ナイトモード：'+(prefs.night?'オン':'オフ');toast(prefs.night?'カメラ画面を赤く暗い表示にします':'ナイトモードをオフにしました')};
+    $('sDim').onclick=()=>{prefs.dim=!prefs.dim;savePrefs();$('sDim').textContent='録画中に画面を黒くする：'+(prefs.dim?'オン':'オフ');toast(prefs.dim?'録画を始めると画面が黒くなります。タップで4秒間表示':'録画中の暗転をオフにしました')};
     $('sPw').onclick=()=>{close();changePw()};
     $('sReset').onclick=()=>{close();resetAll('すべての写真・動画・フォルダとパスワードを削除して、最初の状態に戻します。')};
   })};

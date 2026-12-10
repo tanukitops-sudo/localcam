@@ -1,5 +1,5 @@
 // アプリ本体だけを端末にキャッシュしてオフラインで動かす。写真はここを通らない。
-const CACHE = 'localcam-v2';
+const CACHE = 'localcam-v4';
 const FILES = ['./', './index.html', './manifest.webmanifest', './apple-touch-icon.png', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {

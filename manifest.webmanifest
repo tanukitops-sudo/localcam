@@ -1,10 +1,10 @@
 {
-  "name": "ローカルカメラ",
-  "short_name": "ローカルカメラ",
+  "name": "Tiles",
+  "short_name": "Tiles",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#0e0d0c",
+  "background_color": "#f6f1e6",
   "theme_color": "#0e0d0c",
   "icons": [
     {"src": "icon-192.png", "sizes": "192x192", "type": "image/png"},
