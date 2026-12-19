@@ -442,10 +442,12 @@ function codecOf(u8){const h=x=>x.toString(16).padStart(2,'0');const a=findBox(u
   if(a>=0)vc='avc1.'+h(u8[a+5])+h(u8[a+6])+h(u8[a+7]);else if(findBox(u8,'hvcC')>=0)vc='hvc1.1.6.L120.90';else return null;
   const au=findBox(u8,'mp4a')>=0?',mp4a.40.2':findBox(u8,'Opus')>=0?',opus':'';
   return 'video/mp4; codecs="'+vc+au+'"'}
-async function memBlob(it){const rs=await tx('chunks','readonly',st=>st.getAll(chunkRange(it.id)));const parts=[];for(const r of rs)parts.push(new Blob([await decBuf(r.iv,r.ct)]));return new Blob(parts,{type:it.mime})}
-async function attachSource(v,it,mode){
-  mode=mode||'auto';
-  const fileSrc=async m=>{const b=m==='mem'&&it.parts?await memBlob(it):await openBlob(it);const u=URL.createObjectURL(b);v.src=u;
+async function memBlob(it,prog){const keys=await tx('chunks','readonly',st=>st.getAllKeys(chunkRange(it.id)));const parts=[];
+  for(let i=0;i<keys.length;i++){if(!MK)throw new Error('locked');const r=await get('chunks',keys[i]);parts.push(new Blob([await decBuf(r.iv,r.ct)]));if(prog&&(i%5===0||i===keys.length-1))prog((i+1)/keys.length)}
+  return new Blob(parts,{type:it.mime})}
+async function attachSource(v,it,mode,prog){
+  mode=mode||'mem';
+  const fileSrc=async m=>{const b=m==='mem'&&it.parts?await memBlob(it,prog):await openBlob(it);const u=URL.createObjectURL(b);v.src=u;
     return{mode:m==='mem'?'メモリ':(b instanceof File?'一時ファイル':'メモリ'),info:Math.round(b.size/1048576)+'MB',destroy(){try{v.removeAttribute('src');v.load()}catch(e){}URL.revokeObjectURL(u)}}};
   const MS=window.ManagedMediaSource||window.MediaSource;
   if((mode==='auto'||mode==='mse')&&it.parts&&MS&&!/webm/.test(it.mime)){let why='';try{const c=await mseAttach(v,it,MS,r=>why=r);if(c){
@@ -675,15 +677,12 @@ async function showItem(){
   const want=it.id;
   if(vCtl){vCtl.destroy();vCtl=null}
   try{
-    if(it.kind==='video'){st.innerHTML=`<div class="vp"><video playsinline preload="auto"></video><div class="vc"><button class="pp" aria-label="再生">▶</button><span class="t0">0:00.0</span><input class="sk" type="range" min="0" step="0.01" value="0" aria-label="再生位置"><span class="t1">${fmtDur(it.dur)}</span></div><div class="vdg"><span class="dg">読み込み中…</span><button class="alt">再生方法を変える</button></div></div>`;
+    if(it.kind==='video'){st.innerHTML=`<div class="vp"><video playsinline preload="auto"></video><div class="vc"><button class="pp" aria-label="再生">▶</button><span class="t0">0:00.0</span><input class="sk" type="range" min="0" step="0.01" value="0" aria-label="再生位置"><span class="t1">${fmtDur(it.dur)}</span></div><div class="vdg"><span class="dg">読み込み中…</span></div></div>`;
       const v=st.querySelector('video');player(st,it);
-      const modes=['auto','mse','file','mem'];let mi=0;
-      const dg=()=>{const e=v.error;const c=vCtl;st.querySelector('.dg').textContent=(c?'方式:'+c.mode+' '+(c.info||''):'準備中')+' / 状態'+v.readyState+'-'+v.networkState+(e?' / エラー'+e.code+' '+(e.message||''):'')};
-      ['loadedmetadata','canplay','playing','waiting','stalled','error','emptied'].forEach(n=>v.addEventListener(n,dg));
-      const load=async()=>{if(vCtl){vCtl.destroy();vCtl=null}dg();let c;try{c=await attachSource(v,it,modes[mi])}catch(x){st.querySelector('.dg').textContent='読み込み失敗: '+(x&&x.message||x);return}
-        if(locked||viewList[vIdx]!==it||$('view').hidden||!st.contains(v)){c.destroy();return}vCtl=c;dg()};
-      st.querySelector('.alt').onclick=()=>{mi=(mi+1)%modes.length;toast('再生方法：'+['自動','MSE','一時ファイル','メモリ'][mi]);load()};
-      await load()}
+      const dg=st.querySelector('.dg');
+      let c;try{c=await attachSource(v,it,'mem',p=>{dg.textContent='読み込み中… '+Math.round(p*100)+'%'})}catch(x){dg.textContent='読み込めませんでした';return}
+      if(locked||viewList[vIdx]!==it||$('view').hidden||!st.contains(v)){c.destroy();return}vCtl=c;dg.textContent='';
+      v.addEventListener('error',()=>{dg.textContent='再生できませんでした（共有・保存からは開けます）'})}
     else{const b=await openBlob(it);if(locked||viewList[vIdx]!==it||$('view').hidden)return;if(vUrl)URL.revokeObjectURL(vUrl);vUrl=URL.createObjectURL(b);st.innerHTML=`<img src="${vUrl}" alt="">`}
     st.dataset.id=want}
   catch(e){if(!locked)st.innerHTML='<span class="ld">開けませんでした</span>'}
