@@ -269,7 +269,7 @@ let zoom=1,lens='wide',hw=null,digital=1,uwId=null,wideId=null,zTimer=0,cv=null,
 let stream=null,facing='environment',mode='photo',rec=null,recDone=null,recStart=0,recTimer=0,recThumb=null,lastUrl=null;
 
 /* ===== 保存（IndexedDB：端末内のみ） ===== */
-function openDB(){return new Promise(res=>{try{const r=indexedDB.open('localcam-secure',1);r.onupgradeneeded=()=>{const d=r.result;d.createObjectStore('meta',{keyPath:'k'});d.createObjectStore('items',{keyPath:'id'});d.createObjectStore('blobs',{keyPath:'id'});d.createObjectStore('folders',{keyPath:'id'})};r.onsuccess=()=>res(r.result);r.onerror=()=>res(null)}catch(e){res(null)}})}
+function openDB(){return new Promise(res=>{try{const r=indexedDB.open('localcam-secure',2);r.onupgradeneeded=()=>{const d=r.result;const mk=(n,o)=>{if(!d.objectStoreNames.contains(n))d.createObjectStore(n,o)};mk('meta',{keyPath:'k'});mk('items',{keyPath:'id'});mk('blobs',{keyPath:'id'});mk('folders',{keyPath:'id'});mk('chunks',{keyPath:'k'});mk('pending',{keyPath:'id'})};r.onsuccess=()=>res(r.result);r.onerror=()=>res(null)}catch(e){res(null)}})}
 function tx(st,m,fn){return new Promise((res,rej)=>{try{const t=db.transaction(st,m);let out;const r=fn(t.objectStore(st));if(r)r.onsuccess=()=>out=r.result;t.oncomplete=()=>res(out);t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error)}catch(e){rej(e)}})}
 const getAll=st=>tx(st,'readonly',s=>s.getAll());
 const get=(st,k)=>tx(st,'readonly',s=>s.get(k));
@@ -359,7 +359,7 @@ async function lock(){
   turl.forEach(u=>URL.revokeObjectURL(u));turl.clear();if(vUrl){URL.revokeObjectURL(vUrl);vUrl=null}
   items=[];folders=[];viewList=[];picked.clear();selMode=false;
   $('grid').innerHTML='';$('stage').innerHTML='';$('tabs').innerHTML='';$('last').innerHTML='';
-  edAbort();$('view').hidden=true;$('camView').hidden=true;$('dlg').hidden=true;$('box').innerHTML='';
+  edAbort();wakeOff();$('view').hidden=true;$('camView').hidden=true;$('dlg').hidden=true;$('box').innerHTML='';
   $('curtain').hidden=true;lkShow('unlock');
 }
 /* 離れてから prefs.grace 秒以内に戻ればロックしない。離れている間は中身を隠す */
@@ -375,7 +375,7 @@ document.addEventListener('visibilitychange',()=>{
     clearTimeout(graceT);
     if(away){clearTimeout(awayT);awayT=setTimeout(()=>away=false,1500)}
     if(!locked&&hidAt&&Date.now()-hidAt>=(+prefs.grace||0)*1000)lock();
-    hidAt=0;$('curtain').hidden=true;
+    hidAt=0;$('curtain').hidden=true;if(!locked&&!$('camView').hidden)wakeOn();
   }
 });
 window.addEventListener('pagehide',()=>{if(!away)lock()});
@@ -385,6 +385,12 @@ $('lockBtn').onclick=lock;
 async function loadAll(){
   const [its,fs]=await Promise.all([getAll('items'),getAll('folders')]);
   folders=[];for(const f of fs){try{folders.push({id:f.id,created:f.created,name:td.decode(await decBuf(f.iv,f.ct))})}catch(e){}}
+  /* 途中で止まった録画（アプリが強制終了した等）を復元 */
+  let rc=0;try{for(const p of await getAll('pending')){if(its.some(x=>x.id===p.id)){await del('pending',p.id);continue}
+    const ks=await tx('chunks','readonly',st=>st.getAllKeys(IDBKeyRange.bound(p.id+':',p.id+':\uffff')));
+    if(ks.length){const it={id:p.id,created:p.created,folder:p.folder,fav:false,kind:'video',mime:p.mime,dur:0,size:0,parts:ks.length,tiv:p.tiv,tct:p.tct};await put('items',it);its.push(it);rc++}
+    await del('pending',p.id)}}catch(e){}
+  if(rc)setTimeout(()=>toast('途中で止まった録画を'+rc+'件復元しました'),600);
   items=its;
   for(const it of its){try{turl.set(it.id,URL.createObjectURL(new Blob([await decBuf(it.tiv,it.tct)],{type:'image/jpeg'})))}catch(e){}}
 }
@@ -409,7 +415,10 @@ function saveItem(blob,kind,opt){return track((async()=>{
   items.push(it);turl.set(it.id,URL.createObjectURL(th));return it;
 })())}
 async function addFiles(list){let n=0;for(const f of list){const k=f.type&&f.type.startsWith('video/')?'video':f.type&&f.type.startsWith('image/')?'image':null;if(!k)continue;try{await saveItem(f,k,{created:list.length>1&&f.lastModified?f.lastModified:Date.now()});n++}catch(e){if(!locked)toast('保存できませんでした（容量不足の可能性）')}}if(n&&!locked){render();toast(n+'件を保存しました')}}
-async function openBlob(it){const r=await get('blobs',it.id);return new Blob([await decBuf(r.iv,r.ct)],{type:it.mime})}
+const chunkRange=id=>IDBKeyRange.bound(id+':',id+':\uffff');
+async function openBlob(it){
+  if(it.parts){const rs=await tx('chunks','readonly',st=>st.getAll(chunkRange(it.id)));const parts=[];for(const r of rs)parts.push(new Blob([await decBuf(r.iv,r.ct)]));return new Blob(parts,{type:it.mime})}
+  const r=await get('blobs',it.id);return new Blob([await decBuf(r.iv,r.ct)],{type:it.mime})}
 
 /* ===== 一覧 ===== */
 const fmtDur=s=>{s=Math.round(s||0);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
@@ -441,7 +450,7 @@ function pickFolder(){return new Promise(res=>dialog(`<h2>移動先のフォル�
 async function saveFolder(f){const e=await encBuf(te.encode(f.name));await put('folders',{id:f.id,created:f.created,iv:e.iv,ct:e.ct})}
 async function newFolder(){const n=await askName('新しいフォルダ');if(!n||locked)return null;const f={id:'f'+uid(),name:n,created:Date.now()};await saveFolder(f);folders.push(f);render();return f}
 async function moveItems(ids,fid){for(const p of items)if(ids.includes(p.id)){p.folder=fid;await put('items',p)}}
-async function delItems(ids){for(const id of ids){await del('blobs',id);await del('items',id);const u=turl.get(id);if(u)URL.revokeObjectURL(u);turl.delete(id)}items=items.filter(p=>!ids.includes(p.id))}
+async function delItems(ids){for(const id of ids){await del('blobs',id);await tx('chunks','readwrite',st=>st.delete(chunkRange(id)));await del('items',id);const u=turl.get(id);if(u)URL.revokeObjectURL(u);turl.delete(id)}items=items.filter(p=>!ids.includes(p.id))}
 
 /* 共有シート →「画像を保存」「ビデオを保存」で写真アプリへ。送り先はユーザーが選んだ場合のみ */
 async function shareItems(list){
@@ -507,8 +516,11 @@ $('camView').querySelector('.vf').addEventListener('touchend',e=>{if(e.touches.l
 function camFail(t){$('cmsg').textContent=t;$('cmsg').hidden=false}
 function stopCam(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}$('video').srcObject=null}
 function camUi(){$('camView').classList.toggle('night',!!prefs.night);$('mPhoto').setAttribute('aria-pressed',mode==='photo');$('mVideo').setAttribute('aria-pressed',mode==='video');const s=$('snap');s.classList.toggle('vid',mode==='video');s.classList.toggle('rec',!!rec);const r=!!rec;$('mPhoto').disabled=$('mVideo').disabled=$('flip').disabled=$('sys').disabled=r;$('ctime').classList.toggle('rec',r);if(!r)$('ctime').textContent=mode==='video'?'0:00':''}
-function openCam(){zoom=1;lens='wide';$('camView').hidden=false;camUi();setLast(shown()[0]);startCam()}
-async function closeCam(){await stopRec();blkOff();stopCam();$('camView').hidden=true;render()}
+let wl=null;
+async function wakeOn(){try{if('wakeLock' in navigator&&!wl){wl=await navigator.wakeLock.request('screen');wl.addEventListener('release',()=>{wl=null})}}catch(e){}}
+function wakeOff(){try{wl&&wl.release()}catch(e){}wl=null}
+function openCam(){wakeOn();zoom=1;lens='wide';$('camView').hidden=false;camUi();setLast(shown()[0]);startCam()}
+async function closeCam(){await stopRec();blkOff();stopCam();wakeOff();$('camView').hidden=true;render()}
 function setLast(p){$('last').innerHTML=p&&turl.get(p.id)?`<img src="${turl.get(p.id)}" alt="">`:''}
 async function snapPhoto(){
   const v=$('video');if(!stream||!v.videoWidth){toast('カメラの準備中です');return}
@@ -521,6 +533,8 @@ async function snapPhoto(){
   if(!blob){toast('撮影に失敗しました');return}
   try{const p=await saveItem(blob,'image');setLast(p)}catch(e){toast('保存できませんでした（容量不足の可能性）')}
 }
+/* 録画：1秒ごとに暗号化して端末に書き込む（メモリに溜めない）。一定サイズごとに自動でファイルを分ける */
+let session=null;
 async function startRec(){
   if(!stream||!window.MediaRecorder){toast('この端末では録画できません。「標準カメラ」で撮影できます');return}
   const mime=['video/mp4;codecs=avc1','video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(t=>{try{return MediaRecorder.isTypeSupported(t)}catch(e){return false}})||'';
@@ -531,22 +545,44 @@ async function startRec(){
   let px=1920*1080;try{const st=stream.getVideoTracks()[0].getSettings();if(st.width&&st.height)px=st.width*st.height}catch(e){}
   let fps=30;try{fps=stream.getVideoTracks()[0].getSettings().frameRate||30}catch(e){}
   const vbr=(px>=3840*2160*.9?40e6:px>=1920*1080*.9?20e6:10e6)*(fps>40?1.5:1);
-  let r;try{r=new MediaRecorder(src,mime?{mimeType:mime,videoBitsPerSecond:vbr,audioBitsPerSecond:256000}:{videoBitsPerSecond:vbr,audioBitsPerSecond:256000})}catch(e){cancelAnimationFrame(cvLoop);cv=null;toast('録画を開始できませんでした');return}
-  recThumb=await frameNow();
-  const chunks=[];r.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data)};
-  recDone=track(new Promise(res=>{r.onstop=async()=>{
-    clearInterval(recTimer);blkOff();cancelAnimationFrame(cvLoop);if(cv){try{src.getVideoTracks().forEach(t=>{if(!stream||!stream.getTracks().includes(t))t.stop()})}catch(e){}cv=null}const dur=(Date.now()-recStart)/1000;rec=null;camUi();
-    const blob=new Blob(chunks,{type:(r.mimeType||mime||'video/mp4').split(';')[0]});
-    if(blob.size&&MK){try{const p=await saveItem(blob,'video',{dur,thumb:recThumb});if(!locked){setLast(p);toast('動画を保存しました')}}catch(e){toast('動画を保存できませんでした（容量不足の可能性）')}}
-    recThumb=null;res();
-  }}));
-  rec=r;recStart=Date.now();r.start(1000);camUi();if(prefs.dim)blkOn();
-  recTimer=setInterval(()=>{$('ctime').textContent=fmtDur((Date.now()-recStart)/1000)},500);
+  const segLen=Math.max(60,Math.min(600,Math.floor(400e6*8/vbr)));
+  session={src,mime,vbr,segLen,stopping:false,rotating:false};
+  recStart=Date.now();
+  if(!await startSeg()){endSession();return}
+  camUi();if(prefs.dim)blkOn();
+  recTimer=setInterval(()=>{$('ctime').textContent=fmtDur((Date.now()-recStart)/1000);
+    if(rec&&session&&!session.stopping&&!session.rotating&&(Date.now()-session.segAt)/1000>=session.segLen)rotate()},500);
 }
+async function startSeg(){
+  const S=session,key=MK;if(!S||!key)return false;
+  let r;try{r=new MediaRecorder(S.src,S.mime?{mimeType:S.mime,videoBitsPerSecond:S.vbr,audioBitsPerSecond:256000}:{videoBitsPerSecond:S.vbr,audioBitsPerSecond:256000})}catch(e){toast('録画を開始できませんでした');return false}
+  const id=uid(),created=Date.now(),folder=curFolder(),mime=(r.mimeType||S.mime||'video/mp4').split(';')[0];
+  const th=(await frameNow())||await blank();const t=await encBuf(await th.arrayBuffer(),key);
+  try{await put('pending',{id,created,folder,mime,tiv:t.iv,tct:t.ct})}catch(e){toast('保存領域がいっぱいです');return false}
+  let n=0,size=0,chain=Promise.resolve(),failed=false;
+  r.ondataavailable=e=>{if(!e.data||!e.data.size)return;const d=e.data,k=n++;
+    chain=chain.then(async()=>{const c=await encBuf(await d.arrayBuffer(),key);await put('chunks',{k:id+':'+String(k).padStart(6,'0'),iv:c.iv,ct:c.ct});size+=d.size}).catch(()=>{failed=true});track(chain)};
+  recDone=track(new Promise(res=>{r.onstop=async()=>{
+    const dur=(Date.now()-created)/1000;
+    try{await chain;
+      if(n>0){const it={id,created,folder,fav:false,kind:'video',mime,dur,size,parts:n,tiv:t.iv,tct:t.ct};await put('items',it);items.push(it);turl.set(id,URL.createObjectURL(th));if(!locked)setLast(it)}
+      await del('pending',id)}catch(e){failed=true}
+    if(failed&&!locked)toast('動画の一部を保存できませんでした（容量不足の可能性）');
+    if(rec===r){const sel=session;endSession();if(sel&&!sel.stopping&&!locked)toast('録画が中断されました。ここまでの分は保存済みです')}
+    res()}}));
+  rec=r;S.segAt=Date.now();r.start(1000);
+  return true;
+}
+async function rotate(){const S=session;if(!S||S.rotating||S.stopping)return;S.rotating=true;const old=rec;
+  const ok=await startSeg();try{old.stop()}catch(e){}S.rotating=false;
+  if(ok){if(!locked)toast('サイズが大きくなったので、続きを新しいファイルに分けて録画しています')}else{S.stopping=true;endSession()}}
+function endSession(){if(!session&&!rec)return;clearInterval(recTimer);blkOff();cancelAnimationFrame(cvLoop);
+  if(cv&&session){try{session.src.getVideoTracks().forEach(t=>{if(!stream||!stream.getTracks().includes(t))t.stop()})}catch(e){}}cv=null;rec=null;session=null;camUi()}
 function blkOn(){clearTimeout(blkT);$('blk').hidden=false}
 function blkOff(){clearTimeout(blkT);$('blk').hidden=true}
 $('blk').onclick=()=>{$('blk').hidden=true;clearTimeout(blkT);blkT=setTimeout(()=>{if(rec&&prefs.dim)blkOn()},4000)};
-function stopRec(){if(rec&&rec.state!=='inactive'){try{rec.stop()}catch(e){}}return rec||recDone?(recDone||Promise.resolve()):Promise.resolve()}
+function stopRec(){const S=session;if(!S)return Promise.resolve();S.stopping=true;const r=rec;if(r&&r.state!=='inactive'){try{r.stop()}catch(e){}}
+  return (recDone||Promise.resolve()).then(()=>Promise.all([...pend]).catch(()=>{})).then(()=>{endSession();if(!locked)toast('動画を保存しました')})}
 $('snap').onclick=()=>{if(mode==='photo')snapPhoto();else if(rec)stopRec();else startRec()};
 $('mPhoto').onclick=()=>{if(rec||mode==='photo')return;mode='photo';camUi();startCam()};
 $('mVideo').onclick=()=>{if(rec||mode==='video')return;mode='video';camUi();startCam()};
@@ -578,7 +614,7 @@ function player(st,it){
   const ft=x=>{x=Math.max(0,x||0);const m=Math.floor(x/60),s=x-m*60;return m+':'+(s<10?'0':'')+s.toFixed(1)};
   const paint=x=>{const d=dur();sk.max=d.toFixed(2);sk.value=x;sk.style.setProperty('--p',(d?x/d*100:0)+'%');t0.textContent=ft(x);t1.textContent=fmtDur(d)};
   const tick=()=>{if(!drag)paint(v.currentTime);if(!v.paused)raf=requestAnimationFrame(tick)};
-  v.addEventListener('loadedmetadata',()=>paint(0));
+  v.addEventListener('loadedmetadata',()=>{paint(0);if(!it.dur&&isFinite(v.duration)&&v.duration>0){it.dur=v.duration;put('items',it).catch(()=>{})}});
   v.addEventListener('play',()=>{pp.textContent='❚❚';cancelAnimationFrame(raf);tick()});
   v.addEventListener('pause',()=>{pp.textContent='▶';paint(v.currentTime)});
   v.addEventListener('ended',()=>{pp.textContent='▶'});
