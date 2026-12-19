@@ -359,7 +359,7 @@ async function lock(){
   turl.forEach(u=>URL.revokeObjectURL(u));turl.clear();if(vUrl){URL.revokeObjectURL(vUrl);vUrl=null}
   items=[];folders=[];viewList=[];picked.clear();selMode=false;
   $('grid').innerHTML='';$('stage').innerHTML='';$('tabs').innerHTML='';$('last').innerHTML='';
-  edAbort();wakeOff();clearTmp();$('view').hidden=true;$('camView').hidden=true;$('dlg').hidden=true;$('box').innerHTML='';
+  edAbort();wakeOff();if(vCtl){vCtl.destroy();vCtl=null}clearTmp();$('view').hidden=true;$('camView').hidden=true;$('dlg').hidden=true;$('box').innerHTML='';
   $('curtain').hidden=true;lkShow('unlock');
 }
 /* 離れてから prefs.grace 秒以内に戻ればロックしない。離れている間は中身を隠す */
@@ -432,6 +432,51 @@ async function toDiskFile(it){
       try{await call({cmd:'open',name});for(const k of keys){if(!MK)throw new Error('locked');await call({cmd:'write',buf:await read(k)})}await call({cmd:'close'})}finally{wk.terminate()}}
     return await fh.getFile();
   }catch(e){await root.removeEntry(name).catch(()=>{});if(e&&e.message==='locked')throw e;return null}
+}
+/* 動画の再生：少しずつ復号しながら MediaSource に流し込む（大きな動画でも固まらない）。だめなら一時ファイル経由 */
+function findBox(u8,s){const c=[...s].map(x=>x.charCodeAt(0));for(let i=4;i<u8.length-4;i++)if(u8[i]===c[0]&&u8[i+1]===c[1]&&u8[i+2]===c[2]&&u8[i+3]===c[3])return i;return -1}
+function codecOf(u8){const h=x=>x.toString(16).padStart(2,'0');const a=findBox(u8,'avcC');let vc=null;
+  if(a>=0)vc='avc1.'+h(u8[a+5])+h(u8[a+6])+h(u8[a+7]);else if(findBox(u8,'hvcC')>=0)vc='hvc1.1.6.L120.90';else return null;
+  const au=findBox(u8,'mp4a')>=0?',mp4a.40.2':findBox(u8,'Opus')>=0?',opus':'';
+  return 'video/mp4; codecs="'+vc+au+'"'}
+async function attachSource(v,it){
+  const MS=window.ManagedMediaSource||window.MediaSource;
+  const fileSrc=async()=>{const b=await openBlob(it);const u=URL.createObjectURL(b);v.src=u;return{destroy(){try{v.removeAttribute('src');v.load()}catch(e){}URL.revokeObjectURL(u)}}};
+  if(it.parts&&MS&&!/webm/.test(it.mime)){try{const c=await mseAttach(v,it,MS);if(c){
+    /* MediaSource で読めなかったら一時ファイル方式に切り替える */
+    const ctl={cur:c,dead:false,destroy(){this.dead=true;this.cur&&this.cur.destroy()}};
+    const onErr=async()=>{if(ctl.dead||ctl.cur!==c)return;v.removeEventListener('error',onErr);c.destroy();try{const f=await fileSrc();if(ctl.dead)f.destroy();else ctl.cur=f}catch(e){}};
+    v.addEventListener('error',onErr);return ctl}}catch(e){}}
+  return fileSrc();
+}
+async function mseAttach(v,it,MS){
+  const keys=await tx('chunks','readonly',st=>st.getAllKeys(chunkRange(it.id)));if(keys.length<2)return null;
+  const read=async i=>{const r=await get('chunks',keys[i]);return new Uint8Array(await decBuf(r.iv,r.ct))};
+  const first=await read(0);const type=codecOf(first);if(!type)return null;try{if(!MS.isTypeSupported(type))return null}catch(e){return null}
+  const ms=new MS();if(window.ManagedMediaSource)v.disableRemotePlayback=true;
+  const url=URL.createObjectURL(ms);v.src=url;
+  await new Promise((res,rej)=>{ms.addEventListener('sourceopen',res,{once:true});setTimeout(()=>rej(new Error('timeout')),6000)});
+  const sb=ms.addSourceBuffer(type);try{sb.mode='segments'}catch(e){}
+  let next=0,dead=false,busy=false;const per=(it.dur||keys.length)/keys.length;
+  const ahead=()=>{const t=v.currentTime,b=sb.buffered;for(let i=0;i<b.length;i++)if(t>=b.start(i)-.3&&t<=b.end(i))return b.end(i)-t;return 0};
+  const wait=()=>sb.updating?new Promise(r=>sb.addEventListener('updateend',r,{once:true})):Promise.resolve();
+  async function append(u8){if(dead)return;await wait();
+    try{sb.appendBuffer(u8)}catch(e){if(e&&e.name==='QuotaExceededError'){const t=v.currentTime;if(t>8){sb.remove(0,t-4);await wait()}sb.appendBuffer(u8)}else throw e}
+    await new Promise(r=>sb.addEventListener('updateend',r,{once:true}))}
+  async function pump(){if(busy||dead)return;busy=true;
+    try{if(next===0){await append(first);next=1;if(it.dur){try{ms.duration=it.dur}catch(e){}}}
+      while(!dead&&next<keys.length&&ahead()<15){await append(await read(next));next++}
+      if(!dead&&next>=keys.length&&ms.readyState==='open'){await wait();try{ms.endOfStream()}catch(e){}}
+    }catch(e){}finally{busy=false}}
+  async function seek(){if(dead||ahead()>.3)return;while(busy)await new Promise(r=>setTimeout(r,30));busy=true;
+    try{const t=v.currentTime;let idx=Math.max(1,Math.min(keys.length-1,Math.floor(t/per)-1)),u8=null;
+      for(let j=idx;j>=1&&!u8;j--){const d=await read(j);const m=findBox(d,'moof');if(m>=4){u8=d.subarray(m-4);idx=j}}
+      await wait();try{sb.abort()}catch(e){}
+      if(u8){await append(u8);next=idx+1}else next=0;
+    }catch(e){}finally{busy=false}pump()}
+  v.addEventListener('timeupdate',pump);v.addEventListener('waiting',pump);v.addEventListener('seeking',seek);ms.addEventListener('startstreaming',pump);
+  pump();
+  return{mse:true,destroy(){dead=true;try{v.removeAttribute('src');v.load()}catch(e){}URL.revokeObjectURL(url)}};
 }
 async function openBlob(it){
   if(it.parts){const f=await toDiskFile(it);if(f)return f;const rs=await tx('chunks','readonly',st=>st.getAll(chunkRange(it.id)));const parts=[];for(const r of rs)parts.push(new Blob([await decBuf(r.iv,r.ct)]));return new Blob(parts,{type:it.mime})}
@@ -614,15 +659,20 @@ $('lib').onchange=e=>{away=false;addFiles([...e.target.files]);e.target.value=''
 
 /* ===== 閲覧 ===== */
 function openView(i){vIdx=i;$('view').hidden=false;showItem()}
+let vCtl=null;
 async function showItem(){
   const it=viewList[vIdx];if(!it){closeView();return}
   const st=$('stage');st.innerHTML='<span class="ld">復号中…</span>';
   $('vinfo').textContent=new Date(it.created).toLocaleString('ja-JP',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})+'　'+(vIdx+1)+'/'+viewList.length;
   $('vfav').textContent=it.fav?'♥':'♡';$('vprev').disabled=vIdx<=0;$('vnext').disabled=vIdx>=viewList.length-1;
   const want=it.id;
-  try{const b=await openBlob(it);if(locked||viewList[vIdx]!==it||$('view').hidden)return;if(vUrl)URL.revokeObjectURL(vUrl);vUrl=URL.createObjectURL(b);
-    if(it.kind==='video'){st.innerHTML=`<div class="vp"><video src="${vUrl}" playsinline preload="auto"></video><div class="vc"><button class="pp" aria-label="再生">▶</button><span class="t0">0:00.0</span><input class="sk" type="range" min="0" step="0.01" value="0" aria-label="再生位置"><span class="t1">${fmtDur(it.dur)}</span></div></div>`;player(st,it)}
-    else st.innerHTML=`<img src="${vUrl}" alt="">`;st.dataset.id=want}
+  if(vCtl){vCtl.destroy();vCtl=null}
+  try{
+    if(it.kind==='video'){st.innerHTML=`<div class="vp"><video playsinline preload="auto"></video><div class="vc"><button class="pp" aria-label="再生">▶</button><span class="t0">0:00.0</span><input class="sk" type="range" min="0" step="0.01" value="0" aria-label="再生位置"><span class="t1">${fmtDur(it.dur)}</span></div></div>`;
+      const v=st.querySelector('video');player(st,it);const c=await attachSource(v,it);
+      if(locked||viewList[vIdx]!==it||$('view').hidden||!st.contains(v)){c.destroy();return}vCtl=c}
+    else{const b=await openBlob(it);if(locked||viewList[vIdx]!==it||$('view').hidden)return;if(vUrl)URL.revokeObjectURL(vUrl);vUrl=URL.createObjectURL(b);st.innerHTML=`<img src="${vUrl}" alt="">`}
+    st.dataset.id=want}
   catch(e){if(!locked)st.innerHTML='<span class="ld">開けませんでした</span>'}
 }
 function player(st,it){
@@ -647,7 +697,7 @@ function player(st,it){
   paint(0);
 }
 function vGo(d){const t=vIdx+d;if(t<0||t>=viewList.length)return;vIdx=t;showItem()}
-function closeView(){$('view').hidden=true;$('stage').innerHTML='';if(vUrl){URL.revokeObjectURL(vUrl);vUrl=null}render()}
+function closeView(){if(vCtl){vCtl.destroy();vCtl=null}$('view').hidden=true;$('stage').innerHTML='';if(vUrl){URL.revokeObjectURL(vUrl);vUrl=null}render()}
 let tx0=null;$('stage').addEventListener('touchstart',e=>{tx0=e.touches.length===1?[e.touches[0].clientX,e.touches[0].clientY]:null},{passive:true});
 $('stage').addEventListener('touchend',e=>{if(!tx0||e.target.closest('.vc')||e.target.tagName==='VIDEO')return;const t=e.changedTouches[0],dx=t.clientX-tx0[0],dy=t.clientY-tx0[1];if(Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*1.5)vGo(dx<0?1:-1);tx0=null});
 $('vclose').onclick=closeView;$('vprev').onclick=()=>vGo(-1);$('vnext').onclick=()=>vGo(1);
@@ -658,13 +708,14 @@ $('vedit').onclick=()=>{const it=viewList[vIdx];if(it)openEditor(it)};
 /* ===== 編集（写真の切り抜き・回転／動画の前後カット）。編集結果は「コピー」として同じフォルダに保存し、元は残す ===== */
 let ED=null;
 const ft1=x=>{x=Math.max(0,x||0);const m=Math.floor(x/60),s=x-m*60;return m+':'+(s<10?'0':'')+s.toFixed(1)};
-function edAbort(){if(!ED)return;const e=ED;ED=null;try{e.abort&&e.abort()}catch(x){}if(e.url)URL.revokeObjectURL(e.url);$('ebox').innerHTML='';$('ed').hidden=true}
+function edAbort(){if(!ED)return;const e=ED;ED=null;try{e.abort&&e.abort()}catch(x){}try{e.ctl&&e.ctl.destroy()}catch(x){}if(e.url)URL.revokeObjectURL(e.url);$('ebox').innerHTML='';$('ed').hidden=true}
 $('ecancel').onclick=()=>{if(ED&&ED.busy){ED.abort&&ED.abort();return}edAbort()};
 async function openEditor(it){
   edAbort();
   const pv=$('stage').querySelector('video');if(pv)pv.pause();
-  let b;try{b=await openBlob(it)}catch(e){toast('開けませんでした');return}
-  ED={it,url:URL.createObjectURL(b),blob:b};$('ed').hidden=false;$('etl').hidden=it.kind!=='video';$('eprog').hidden=true;$('esave').disabled=false;
+  if(vCtl){vCtl.destroy();vCtl=null}
+  let b=null;if(it.kind!=='video'){try{b=await openBlob(it)}catch(e){toast('開けませんでした');return}}
+  ED={it,url:b?URL.createObjectURL(b):null,blob:b};$('ed').hidden=false;$('etl').hidden=it.kind!=='video';$('eprog').hidden=true;$('esave').disabled=false;
   if(it.kind==='video')vidEditor();else await imgEditor();
 }
 
@@ -710,8 +761,8 @@ window.addEventListener('resize',()=>{if(ED&&ED.layout)ED.layout()});
 /* --- 動画 --- */
 function vidEditor(){
   const e=ED;$('etitle').textContent='動画のカット';
-  const box=$('ebox');box.innerHTML=`<video id="evid" src="${e.url}" playsinline preload="auto" style="inset:0;width:100%;height:100%;object-fit:contain"></video>`;
-  const v=$('evid');e.s=0;e.e=e.it.dur||0;
+  const box=$('ebox');box.innerHTML=`<video id="evid" playsinline preload="auto" style="inset:0;width:100%;height:100%;object-fit:contain"></video>`;
+  const v=$('evid');attachSource(v,e.it).then(c=>{if(ED===e)e.ctl=c;else c.destroy()}).catch(()=>toast('動画を読み込めませんでした'));e.s=0;e.e=e.it.dur||0;
   $('etools').innerHTML='<button id="eplay">▶ 範囲を再生</button><button id="ereset">リセット</button>';
   const D=()=>isFinite(v.duration)&&v.duration>0?v.duration:(e.it.dur||0);
   const paint=()=>{const d=D()||1,trk=$('trk'),w=trk.clientWidth;const sx=e.s/d*w,ex=e.e/d*w;
@@ -734,9 +785,9 @@ function vidEditor(){
 function exportTrim(e){return new Promise((res,rej)=>{
   const AC=window.AudioContext||window.webkitAudioContext;
   if(!window.MediaRecorder||!HTMLCanvasElement.prototype.captureStream){rej(new Error('この端末では動画を書き出せません'));return}
-  const v=document.createElement('video');v.src=e.url;v.playsInline=true;v.preload='auto';
+  const v=document.createElement('video');v.playsInline=true;v.preload='auto';let sctl=null;attachSource(v,e.it).then(c=>{if(done)c.destroy();else sctl=c}).catch(()=>fin(new Error('動画を読み込めませんでした')));
   let ac=null,rec2=null,raf=0,done=false,chunks=[];
-  const fin=err=>{if(done)return;done=true;cancelAnimationFrame(raf);try{v.pause()}catch(x){}try{ac&&ac.close()}catch(x){}e.busy=false;e.abort=null;$('eprog').hidden=true;err?rej(err):res()};
+  const fin=err=>{if(done)return;done=true;cancelAnimationFrame(raf);try{v.pause()}catch(x){}try{sctl&&sctl.destroy()}catch(x){}try{ac&&ac.close()}catch(x){}e.busy=false;e.abort=null;$('eprog').hidden=true;err?rej(err):res()};
   e.busy=true;$('eprog').hidden=false;$('eprogb').style.width='0';$('esave').disabled=true;
   e.abort=()=>{try{rec2&&rec2.state!=='inactive'&&(rec2.onstop=null,rec2.stop())}catch(x){}fin(new Error('中止しました'))};
   v.onloadedmetadata=async()=>{
