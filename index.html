@@ -106,6 +106,9 @@ input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events
 .sk::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;border-radius:50%;background:#fff;margin-top:-9px;box-shadow:0 1px 4px rgba(0,0,0,.5)}
 .sk::-moz-range-track{height:4px;background:rgba(255,255,255,.3)}
 .sk::-moz-range-thumb{width:22px;height:22px;border-radius:50%;background:#fff;border:0}
+.vdg{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:0 14px 6px;font-size:11px;color:#888}
+.vdg .dg{overflow-wrap:anywhere;-webkit-user-select:text;user-select:text}
+.vdg button{flex:none;font-size:12px;color:#bbb;border:1px solid #444;border-radius:8px;padding:0 8px;min-height:32px}
 /* ナイトモード（赤く暗い表示） */
 .cam.night{color:#8a2418}
 .cam.night .vf video{filter:brightness(.42) sepia(1) saturate(4) hue-rotate(-45deg)}
@@ -439,20 +442,24 @@ function codecOf(u8){const h=x=>x.toString(16).padStart(2,'0');const a=findBox(u
   if(a>=0)vc='avc1.'+h(u8[a+5])+h(u8[a+6])+h(u8[a+7]);else if(findBox(u8,'hvcC')>=0)vc='hvc1.1.6.L120.90';else return null;
   const au=findBox(u8,'mp4a')>=0?',mp4a.40.2':findBox(u8,'Opus')>=0?',opus':'';
   return 'video/mp4; codecs="'+vc+au+'"'}
-async function attachSource(v,it){
+async function memBlob(it){const rs=await tx('chunks','readonly',st=>st.getAll(chunkRange(it.id)));const parts=[];for(const r of rs)parts.push(new Blob([await decBuf(r.iv,r.ct)]));return new Blob(parts,{type:it.mime})}
+async function attachSource(v,it,mode){
+  mode=mode||'auto';
+  const fileSrc=async m=>{const b=m==='mem'&&it.parts?await memBlob(it):await openBlob(it);const u=URL.createObjectURL(b);v.src=u;
+    return{mode:m==='mem'?'メモリ':(b instanceof File?'一時ファイル':'メモリ'),info:Math.round(b.size/1048576)+'MB',destroy(){try{v.removeAttribute('src');v.load()}catch(e){}URL.revokeObjectURL(u)}}};
   const MS=window.ManagedMediaSource||window.MediaSource;
-  const fileSrc=async()=>{const b=await openBlob(it);const u=URL.createObjectURL(b);v.src=u;return{destroy(){try{v.removeAttribute('src');v.load()}catch(e){}URL.revokeObjectURL(u)}}};
-  if(it.parts&&MS&&!/webm/.test(it.mime)){try{const c=await mseAttach(v,it,MS);if(c){
-    /* MediaSource で読めなかったら一時ファイル方式に切り替える */
-    const ctl={cur:c,dead:false,destroy(){this.dead=true;this.cur&&this.cur.destroy()}};
-    const onErr=async()=>{if(ctl.dead||ctl.cur!==c)return;v.removeEventListener('error',onErr);c.destroy();try{const f=await fileSrc();if(ctl.dead)f.destroy();else ctl.cur=f}catch(e){}};
-    v.addEventListener('error',onErr);return ctl}}catch(e){}}
-  return fileSrc();
+  if((mode==='auto'||mode==='mse')&&it.parts&&MS&&!/webm/.test(it.mime)){let why='';try{const c=await mseAttach(v,it,MS,r=>why=r);if(c){
+    const ctl={cur:c,dead:false,get mode(){return this.cur.mode},get info(){return this.cur.info},destroy(){this.dead=true;this.cur&&this.cur.destroy()}};
+    if(mode==='auto'){const onErr=async()=>{if(ctl.dead||ctl.cur!==c)return;v.removeEventListener('error',onErr);c.destroy();try{const f=await fileSrc('file');f.info='(MSE失敗→)'+f.info;if(ctl.dead)f.destroy();else ctl.cur=f}catch(e){}};v.addEventListener('error',onErr)}
+    return ctl}}catch(e){why=why||String(e&&e.message||e)}
+    if(mode==='mse'){return{mode:'MSE',info:'使えません: '+why,destroy(){}}}
+    const f=await fileSrc('file');f.info='(MSE不可: '+why+') '+f.info;return f}
+  return fileSrc(mode==='mem'?'mem':'file');
 }
-async function mseAttach(v,it,MS){
-  const keys=await tx('chunks','readonly',st=>st.getAllKeys(chunkRange(it.id)));if(keys.length<2)return null;
+async function mseAttach(v,it,MS,why){why=why||(()=>{});
+  const keys=await tx('chunks','readonly',st=>st.getAllKeys(chunkRange(it.id)));if(keys.length<2){why('チャンク'+keys.length+'個');return null}
   const read=async i=>{const r=await get('chunks',keys[i]);return new Uint8Array(await decBuf(r.iv,r.ct))};
-  const first=await read(0);const type=codecOf(first);if(!type)return null;try{if(!MS.isTypeSupported(type))return null}catch(e){return null}
+  const first=await read(0);const type=codecOf(first);if(!type){why('形式不明 '+String.fromCharCode(...first.subarray(4,8))+'/'+(findBox(first,'moov')>=0?'moov有':'moov無')+'/'+(findBox(first,'moof')>=0?'moof有':'moof無'));return null}try{if(!MS.isTypeSupported(type)){why('非対応 '+type);return null}}catch(e){why('判定失敗');return null}
   const ms=new MS();if(window.ManagedMediaSource)v.disableRemotePlayback=true;
   const url=URL.createObjectURL(ms);v.src=url;
   await new Promise((res,rej)=>{ms.addEventListener('sourceopen',res,{once:true});setTimeout(()=>rej(new Error('timeout')),6000)});
@@ -476,7 +483,7 @@ async function mseAttach(v,it,MS){
     }catch(e){}finally{busy=false}pump()}
   v.addEventListener('timeupdate',pump);v.addEventListener('waiting',pump);v.addEventListener('seeking',seek);ms.addEventListener('startstreaming',pump);
   pump();
-  return{mse:true,destroy(){dead=true;try{v.removeAttribute('src');v.load()}catch(e){}URL.revokeObjectURL(url)}};
+  return{mse:true,mode:(window.ManagedMediaSource?'MMS':'MSE'),info:type.replace('video/mp4; codecs=','')+' '+keys.length+'個'+(findBox(first,'moof')>=0?' 断片':' 非断片'),destroy(){dead=true;try{v.removeAttribute('src');v.load()}catch(e){}URL.revokeObjectURL(url)}};
 }
 async function openBlob(it){
   if(it.parts){const f=await toDiskFile(it);if(f)return f;const rs=await tx('chunks','readonly',st=>st.getAll(chunkRange(it.id)));const parts=[];for(const r of rs)parts.push(new Blob([await decBuf(r.iv,r.ct)]));return new Blob(parts,{type:it.mime})}
@@ -668,9 +675,15 @@ async function showItem(){
   const want=it.id;
   if(vCtl){vCtl.destroy();vCtl=null}
   try{
-    if(it.kind==='video'){st.innerHTML=`<div class="vp"><video playsinline preload="auto"></video><div class="vc"><button class="pp" aria-label="再生">▶</button><span class="t0">0:00.0</span><input class="sk" type="range" min="0" step="0.01" value="0" aria-label="再生位置"><span class="t1">${fmtDur(it.dur)}</span></div></div>`;
-      const v=st.querySelector('video');player(st,it);const c=await attachSource(v,it);
-      if(locked||viewList[vIdx]!==it||$('view').hidden||!st.contains(v)){c.destroy();return}vCtl=c}
+    if(it.kind==='video'){st.innerHTML=`<div class="vp"><video playsinline preload="auto"></video><div class="vc"><button class="pp" aria-label="再生">▶</button><span class="t0">0:00.0</span><input class="sk" type="range" min="0" step="0.01" value="0" aria-label="再生位置"><span class="t1">${fmtDur(it.dur)}</span></div><div class="vdg"><span class="dg">読み込み中…</span><button class="alt">再生方法を変える</button></div></div>`;
+      const v=st.querySelector('video');player(st,it);
+      const modes=['auto','mse','file','mem'];let mi=0;
+      const dg=()=>{const e=v.error;const c=vCtl;st.querySelector('.dg').textContent=(c?'方式:'+c.mode+' '+(c.info||''):'準備中')+' / 状態'+v.readyState+'-'+v.networkState+(e?' / エラー'+e.code+' '+(e.message||''):'')};
+      ['loadedmetadata','canplay','playing','waiting','stalled','error','emptied'].forEach(n=>v.addEventListener(n,dg));
+      const load=async()=>{if(vCtl){vCtl.destroy();vCtl=null}dg();let c;try{c=await attachSource(v,it,modes[mi])}catch(x){st.querySelector('.dg').textContent='読み込み失敗: '+(x&&x.message||x);return}
+        if(locked||viewList[vIdx]!==it||$('view').hidden||!st.contains(v)){c.destroy();return}vCtl=c;dg()};
+      st.querySelector('.alt').onclick=()=>{mi=(mi+1)%modes.length;toast('再生方法：'+['自動','MSE','一時ファイル','メモリ'][mi]);load()};
+      await load()}
     else{const b=await openBlob(it);if(locked||viewList[vIdx]!==it||$('view').hidden)return;if(vUrl)URL.revokeObjectURL(vUrl);vUrl=URL.createObjectURL(b);st.innerHTML=`<img src="${vUrl}" alt="">`}
     st.dataset.id=want}
   catch(e){if(!locked)st.innerHTML='<span class="ld">開けませんでした</span>'}
