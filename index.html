@@ -359,7 +359,7 @@ async function lock(){
   turl.forEach(u=>URL.revokeObjectURL(u));turl.clear();if(vUrl){URL.revokeObjectURL(vUrl);vUrl=null}
   items=[];folders=[];viewList=[];picked.clear();selMode=false;
   $('grid').innerHTML='';$('stage').innerHTML='';$('tabs').innerHTML='';$('last').innerHTML='';
-  edAbort();wakeOff();$('view').hidden=true;$('camView').hidden=true;$('dlg').hidden=true;$('box').innerHTML='';
+  edAbort();wakeOff();clearTmp();$('view').hidden=true;$('camView').hidden=true;$('dlg').hidden=true;$('box').innerHTML='';
   $('curtain').hidden=true;lkShow('unlock');
 }
 /* 離れてから prefs.grace 秒以内に戻ればロックしない。離れている間は中身を隠す */
@@ -416,8 +416,25 @@ function saveItem(blob,kind,opt){return track((async()=>{
 })())}
 async function addFiles(list){let n=0;for(const f of list){const k=f.type&&f.type.startsWith('video/')?'video':f.type&&f.type.startsWith('image/')?'image':null;if(!k)continue;try{await saveItem(f,k,{created:list.length>1&&f.lastModified?f.lastModified:Date.now()});n++}catch(e){if(!locked)toast('保存できませんでした（容量不足の可能性）')}}if(n&&!locked){render();toast(n+'件を保存しました')}}
 const chunkRange=id=>IDBKeyRange.bound(id+':',id+':\uffff');
+/* 大きな動画は、復号した中身をメモリではなく端末内の一時ファイルに書き出して使う（閲覧・共有の間だけ。ロック時に削除） */
+const TMP='tiles-tmp-';
+async function opfsRoot(){try{return await navigator.storage.getDirectory()}catch(e){return null}}
+async function clearTmp(){const root=await opfsRoot();if(!root)return;try{for await(const [n] of root.entries())if(n.startsWith(TMP))await root.removeEntry(n).catch(()=>{})}catch(e){}}
+let tmpSeq=0;
+async function toDiskFile(it){
+  const root=await opfsRoot();if(!root)return null;
+  const name=TMP+it.id+'-'+(++tmpSeq);let fh;try{fh=await root.getFileHandle(name,{create:true})}catch(e){return null}
+  const keys=await tx('chunks','readonly',st=>st.getAllKeys(chunkRange(it.id)));
+  const read=async k=>{const r=await get('chunks',k);return new Uint8Array(await decBuf(r.iv,r.ct))};
+  try{
+    if(fh.createWritable){const w=await fh.createWritable();for(const k of keys){if(!MK)throw new Error('locked');await w.write(await read(k))}await w.close()}
+    else{const wk=new Worker('opfs-worker.js');const call=m=>new Promise((res,rej)=>{wk.onmessage=e=>e.data&&e.data.err?rej(new Error(e.data.err)):res(e.data);wk.postMessage(m,m.buf?[m.buf.buffer]:[])});
+      try{await call({cmd:'open',name});for(const k of keys){if(!MK)throw new Error('locked');await call({cmd:'write',buf:await read(k)})}await call({cmd:'close'})}finally{wk.terminate()}}
+    return await fh.getFile();
+  }catch(e){await root.removeEntry(name).catch(()=>{});if(e&&e.message==='locked')throw e;return null}
+}
 async function openBlob(it){
-  if(it.parts){const rs=await tx('chunks','readonly',st=>st.getAll(chunkRange(it.id)));const parts=[];for(const r of rs)parts.push(new Blob([await decBuf(r.iv,r.ct)]));return new Blob(parts,{type:it.mime})}
+  if(it.parts){const f=await toDiskFile(it);if(f)return f;const rs=await tx('chunks','readonly',st=>st.getAll(chunkRange(it.id)));const parts=[];for(const r of rs)parts.push(new Blob([await decBuf(r.iv,r.ct)]));return new Blob(parts,{type:it.mime})}
   const r=await get('blobs',it.id);return new Blob([await decBuf(r.iv,r.ct)],{type:it.mime})}
 
 /* ===== 一覧 ===== */
@@ -545,37 +562,38 @@ async function startRec(){
   let px=1920*1080;try{const st=stream.getVideoTracks()[0].getSettings();if(st.width&&st.height)px=st.width*st.height}catch(e){}
   let fps=30;try{fps=stream.getVideoTracks()[0].getSettings().frameRate||30}catch(e){}
   const vbr=(px>=3840*2160*.9?40e6:px>=1920*1080*.9?20e6:10e6)*(fps>40?1.5:1);
-  const segLen=Math.max(60,Math.min(600,Math.floor(400e6*8/vbr)));
-  session={src,mime,vbr,segLen,stopping:false,rotating:false};
+  session={src,mime,vbr,stopping:false};
   recStart=Date.now();
   if(!await startSeg()){endSession();return}
   camUi();if(prefs.dim)blkOn();
-  recTimer=setInterval(()=>{$('ctime').textContent=fmtDur((Date.now()-recStart)/1000);
-    if(rec&&session&&!session.stopping&&!session.rotating&&(Date.now()-session.segAt)/1000>=session.segLen)rotate()},500);
+  recTimer=setInterval(()=>{$('ctime').textContent=fmtDur((Date.now()-recStart)/1000)},500);
 }
-async function startSeg(){
-  const S=session,key=MK;if(!S||!key)return false;
-  let r;try{r=new MediaRecorder(S.src,S.mime?{mimeType:S.mime,videoBitsPerSecond:S.vbr,audioBitsPerSecond:256000}:{videoBitsPerSecond:S.vbr,audioBitsPerSecond:256000})}catch(e){toast('録画を開始できませんでした');return false}
-  const id=uid(),created=Date.now(),folder=curFolder(),mime=(r.mimeType||S.mime||'video/mp4').split(';')[0];
-  const th=(await frameNow())||await blank();const t=await encBuf(await th.arrayBuffer(),key);
-  try{await put('pending',{id,created,folder,mime,tiv:t.iv,tct:t.ct})}catch(e){toast('保存領域がいっぱいです');return false}
+/* MediaRecorder の出力を1秒ごとに暗号化して端末に書き込み、止まったら1本の動画として登録する */
+async function chunkedRecorder(r,opt){
+  const key=MK;if(!key)throw new Error('locked');
+  const id=uid(),created=Date.now(),folder=opt.folder,mime=(r.mimeType||opt.mime||'video/mp4').split(';')[0];
+  const th=opt.thumb||await blank();const t=await encBuf(await th.arrayBuffer(),key);
+  await put('pending',{id,created,folder,mime,tiv:t.iv,tct:t.ct});
   let n=0,size=0,chain=Promise.resolve(),failed=false;
   r.ondataavailable=e=>{if(!e.data||!e.data.size)return;const d=e.data,k=n++;
     chain=chain.then(async()=>{const c=await encBuf(await d.arrayBuffer(),key);await put('chunks',{k:id+':'+String(k).padStart(6,'0'),iv:c.iv,ct:c.ct});size+=d.size}).catch(()=>{failed=true});track(chain)};
-  recDone=track(new Promise(res=>{r.onstop=async()=>{
-    const dur=(Date.now()-created)/1000;
+  const done=track(new Promise(res=>{r.onstop=async()=>{
+    let it=null;
     try{await chain;
-      if(n>0){const it={id,created,folder,fav:false,kind:'video',mime,dur,size,parts:n,tiv:t.iv,tct:t.ct};await put('items',it);items.push(it);turl.set(id,URL.createObjectURL(th));if(!locked)setLast(it)}
+      if(n>0){it={id,created:opt.created||created,folder,fav:false,kind:'video',mime,dur:opt.dur?opt.dur():(Date.now()-created)/1000,size,parts:n,tiv:t.iv,tct:t.ct};await put('items',it);items.push(it);turl.set(id,URL.createObjectURL(th))}
       await del('pending',id)}catch(e){failed=true}
-    if(failed&&!locked)toast('動画の一部を保存できませんでした（容量不足の可能性）');
-    if(rec===r){const sel=session;endSession();if(sel&&!sel.stopping&&!locked)toast('録画が中断されました。ここまでの分は保存済みです')}
-    res()}}));
+    if(opt.onstop)opt.onstop(it,failed);res(it)}}));
+  return{id,done,discard:async()=>{try{await chain}catch(e){}await tx('chunks','readwrite',st=>st.delete(chunkRange(id))).catch(()=>{});await del('pending',id).catch(()=>{})}};
+}
+async function startSeg(){
+  const S=session;if(!S||!MK)return false;
+  let r;try{r=new MediaRecorder(S.src,S.mime?{mimeType:S.mime,videoBitsPerSecond:S.vbr,audioBitsPerSecond:256000}:{videoBitsPerSecond:S.vbr,audioBitsPerSecond:256000})}catch(e){toast('録画を開始できませんでした');return false}
+  let cr;try{cr=await chunkedRecorder(r,{folder:curFolder(),mime:S.mime,thumb:await frameNow()})}catch(e){toast('保存領域がいっぱいです');return false}
+    recDone=cr.done.then(it=>{if(it&&!locked)setLast(it);if(rec===r){const sel=session;endSession();if(sel&&!sel.stopping&&!locked)toast('録画が中断されました。ここまでの分は保存済みです')}});
+  track(recDone);
   rec=r;S.segAt=Date.now();r.start(1000);
   return true;
 }
-async function rotate(){const S=session;if(!S||S.rotating||S.stopping)return;S.rotating=true;const old=rec;
-  const ok=await startSeg();try{old.stop()}catch(e){}S.rotating=false;
-  if(ok){if(!locked)toast('サイズが大きくなったので、続きを新しいファイルに分けて録画しています')}else{S.stopping=true;endSession()}}
 function endSession(){if(!session&&!rec)return;clearInterval(recTimer);blkOff();cancelAnimationFrame(cvLoop);
   if(cv&&session){try{session.src.getVideoTracks().forEach(t=>{if(!stream||!stream.getTracks().includes(t))t.stop()})}catch(e){}}cv=null;rec=null;session=null;camUi()}
 function blkOn(){clearTimeout(blkT);$('blk').hidden=false}
@@ -729,9 +747,9 @@ function exportTrim(e){return new Promise((res,rej)=>{
       const mime=['video/mp4;codecs=avc1','video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(t=>{try{return MediaRecorder.isTypeSupported(t)}catch(x){return false}})||'';
       const len=Math.max(.3,e.e-e.s),srcBr=e.it.size&&e.it.dur?e.it.size*8/e.it.dur:20e6;const vbr=Math.min(60e6,Math.max(10e6,srcBr*1.2));
       rec2=new MediaRecorder(new MediaStream(tracks),mime?{mimeType:mime,videoBitsPerSecond:vbr,audioBitsPerSecond:256000}:{videoBitsPerSecond:vbr});
-      rec2.ondataavailable=x=>{if(x.data&&x.data.size)chunks.push(x.data)};
-      rec2.onstop=async()=>{if(done)return;try{const out=new Blob(chunks,{type:(rec2.mimeType||mime||'video/mp4').split(';')[0]});if(!out.size)throw new Error('書き出しに失敗しました');
-        await saveItem(out,'video',{folder:e.it.folder||null,dur:len});fin()}catch(x){fin(x)}};
+      const tb=await (async()=>{try{const c=document.createElement('canvas');const S=360,k=Math.max(S/W,S/H);c.width=c.height=S;c.getContext('2d').drawImage(v,(S-W*k)/2,(S-H*k)/2,W*k,H*k);return await new Promise(r=>c.toBlob(r,'image/jpeg',.8))}catch(x){return null}})();
+      const cr=await chunkedRecorder(rec2,{folder:e.it.folder||null,mime,thumb:tb,dur:()=>len,onstop:(it,failed)=>{if(done){if(it)delItems([it.id]).catch(()=>{});return}it&&!failed?fin():fin(new Error('書き出しに失敗しました'))}});
+      e.abort=()=>{try{rec2&&rec2.state!=='inactive'&&rec2.stop()}catch(x){}fin(new Error('中止しました'))};
       v.currentTime=e.s;await new Promise(r=>{v.onseeked=r;setTimeout(r,1500)});
       if(ac&&ac.state==='suspended')await ac.resume().catch(()=>{});
       const draw=()=>{g.drawImage(v,0,0,W,H);const p=(v.currentTime-e.s)/len;$('eprogb').style.width=Math.min(100,p*100)+'%';
@@ -802,6 +820,7 @@ function resetAll(msg){dialog(`<h2>すべて削除して初期化</h2><p>${esc(m
   db=await openDB();
   if(!db){$('lkMsg').textContent='保存領域が使えません。プライベートブラウズを解除するか、ホーム画面から開いてください。';$('lkMsg').className='err';return}
   try{vault=await get('meta','vault')}catch(e){}
+  clearTmp();
   try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
   lkShow(vault?'unlock':'setup');
   if('serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost'))navigator.serviceWorker.register('sw.js').catch(()=>{});
