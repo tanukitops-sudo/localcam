@@ -450,7 +450,7 @@ function codecOf(u8){const h=x=>x.toString(16).padStart(2,'0');const a=findBox(u
   const au=findBox(u8,'mp4a')>=0?',mp4a.40.2':findBox(u8,'Opus')>=0?',opus':'';
   return 'video/mp4; codecs="'+vc+au+'"'}
 /* 欠けた部分がある動画も、欠けた直後の区切り（moof）から続きをつないで、見られる部分は再生できるようにする */
-async function memBlob(it,prog,limit){let keys=await tx('chunks','readonly',st=>st.getAllKeys(chunkRange(it.id)));if(limit)keys=keys.slice(0,limit);const parts=[];let expect=0,gaps=0,skip=false;
+async function memBlob(it,prog,limit,prefix){let keys=await tx('chunks','readonly',st=>st.getAllKeys(chunkRange(it.id)));if(limit)keys=keys.slice(0,limit);const parts=prefix?[new Blob([prefix])]:[];let expect=0,gaps=0,skip=!!prefix;
   for(let i=0;i<keys.length;i++){if(!MK)throw new Error('locked');const idx=parseInt(String(keys[i]).split(':').pop(),10);
     let u8=new Uint8Array(await (async()=>{const r=await get('chunks',keys[i]);return decBuf(r.iv,r.ct)})());
     if(idx!==expect){gaps++;skip=true}
@@ -714,7 +714,18 @@ async function showItem(){
           const u=await tryLimit(cands[i]);
           if(u){vCtl={destroy(){try{v.removeAttribute('src');v.load()}catch(e){}URL.revokeObjectURL(u)}};const lost=Math.max(0,Math.round((it.dur||0)*(1-cands[i]/n)));
             dg.textContent='最後の約'+lost+'秒が壊れていたため、その手前まで再生します';return}}
-        dg.textContent='再生できませんでした（'+first+'）。「共有・保存」で写真アプリに出すと見られる場合があります'};
+        /* 先頭の初期化情報（ftyp/moov）が無い・壊れている場合は、同じ設定で録った他の動画から借りて付け直す */
+        let keys=[];try{keys=await tx('chunks','readonly',st=>st.getAllKeys(chunkRange(it.id)))}catch(x){}
+        let head='?';try{const r=await get('chunks',keys[0]);const u8=new Uint8Array(await decBuf(r.iv,r.ct));head=(findBox(u8,'ftyp')>=0?'ftyp有':'ftyp無')+'/'+(findBox(u8,'moov')>=0?'moov有':'moov無')+'/'+(findBox(u8,'moof')>=0?'moof有':'moof無')}catch(x){head='先頭読めず'}
+        const firstIdx=keys.length?String(keys[0]).split(':').pop():'-';
+        const donors=items.filter(x=>x!==it&&x.kind==='video'&&x.parts&&x.mime===it.mime).sort((a,b)=>Math.abs(a.created-it.created)-Math.abs(b.created-it.created)).slice(0,6);
+        for(let i=0;i<donors.length;i++){if(locked||viewList[vIdx]!==it||!st.contains(v))return;dg.textContent='他の動画の先頭情報で復元を試しています… '+(i+1)+'/'+donors.length;
+          try{const dk=await tx('chunks','readonly',st2=>st2.getAllKeys(chunkRange(donors[i].id)));const r=await get('chunks',dk[0]);const d=new Uint8Array(await decBuf(r.iv,r.ct));
+            const m=findBox(d,'moof');if(findBox(d,'moov')<0||m<4)continue;const init=d.slice(0,m-4);
+            const u=await new Promise(async res=>{let uu=null,done=false;const end=ok=>{if(done)return;done=true;v.removeEventListener('loadedmetadata',okf);v.removeEventListener('error',ngf);res(ok?uu:(URL.revokeObjectURL(uu),null))};const okf=()=>end(true),ngf=()=>end(false);
+              try{const bl=await memBlob(it,null,0,init);uu=URL.createObjectURL(bl);v.addEventListener('loadedmetadata',okf);v.addEventListener('error',ngf);v.src=uu;v.load();setTimeout(()=>end(v.readyState>=1),8000)}catch(x){res(null)}});
+            if(u){vCtl={destroy(){try{v.removeAttribute('src');v.load()}catch(e){}URL.revokeObjectURL(u)}};dg.textContent='先頭の情報が壊れていたため、他の動画の情報で復元して再生しています';return}}catch(x){}}
+        dg.textContent='再生できませんでした（'+first+' / 実際'+keys.length+'個 / 先頭番号'+firstIdx+' / '+head+' / 借用候補'+donors.length+'本）'};
       v.addEventListener('error',onErr)}
     else{const b=await openBlob(it);if(locked||viewList[vIdx]!==it||$('view').hidden)return;if(vUrl)URL.revokeObjectURL(vUrl);vUrl=URL.createObjectURL(b);st.innerHTML=`<img src="${vUrl}" alt="">`}
     st.dataset.id=want}
