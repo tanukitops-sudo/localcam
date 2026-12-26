@@ -1,5 +1,5 @@
 // ネットにつながっていれば常に最新版を読み込み、オフライン時だけ端末内のコピーを使う。写真・動画はここを通らない。
-const CACHE = 'localcam-v14';
+const CACHE = 'localcam-v15';
 const FILES = ['./', './index.html', './manifest.webmanifest', './apple-touch-icon.png', './icon-192.png', './icon-512.png', './opfs-worker.js'];
 
 self.addEventListener('install', e => {

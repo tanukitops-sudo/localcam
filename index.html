@@ -450,7 +450,7 @@ function codecOf(u8){const h=x=>x.toString(16).padStart(2,'0');const a=findBox(u
   const au=findBox(u8,'mp4a')>=0?',mp4a.40.2':findBox(u8,'Opus')>=0?',opus':'';
   return 'video/mp4; codecs="'+vc+au+'"'}
 /* 欠けた部分がある動画も、欠けた直後の区切り（moof）から続きをつないで、見られる部分は再生できるようにする */
-async function memBlob(it,prog){const keys=await tx('chunks','readonly',st=>st.getAllKeys(chunkRange(it.id)));const parts=[];let expect=0,gaps=0,skip=false;
+async function memBlob(it,prog,limit){let keys=await tx('chunks','readonly',st=>st.getAllKeys(chunkRange(it.id)));if(limit)keys=keys.slice(0,limit);const parts=[];let expect=0,gaps=0,skip=false;
   for(let i=0;i<keys.length;i++){if(!MK)throw new Error('locked');const idx=parseInt(String(keys[i]).split(':').pop(),10);
     let u8=new Uint8Array(await (async()=>{const r=await get('chunks',keys[i]);return decBuf(r.iv,r.ct)})());
     if(idx!==expect){gaps++;skip=true}
@@ -701,12 +701,20 @@ async function showItem(){
       let c;try{c=await attachSource(v,it,'mem',p=>{dg.textContent='読み込み中… '+Math.round(p*100)+'%'})}catch(x){dg.textContent='読み込めませんでした';return}
       if(locked||viewList[vIdx]!==it||$('view').hidden||!st.contains(v)){c.destroy();return}vCtl=c;dg.textContent=c.gaps?'この動画は保存中に一部が欠けています。見られる部分だけ再生します':'';
       /* 失敗したら別の読み込み方も自動で試し、だめなら原因の手がかりを表示する */
-      const tried=['メモリ'];const info=()=>{const e=v.error;return(e?'エラー'+e.code+(e.message?' '+e.message:''):'')+' / '+Math.round((it.size||0)/1048576)+'MB / '+(it.parts||1)+'個 / '+fmtDur(it.dur)+' / '+(it.mime||'')};
-      const onErr=async()=>{const msg=info();const next=tried.length===1&&it.parts?'mse':tried.length===2&&it.parts?'file':null;
-        if(!next||locked||viewList[vIdx]!==it){dg.textContent='再生できませんでした（'+tried.join('→')+'） '+msg;return}
-        tried.push(next==='mse'?'MMS':'一時ファイル');dg.textContent='別の方法で読み込み中…';
-        try{if(vCtl){vCtl.destroy();vCtl=null}const c2=await attachSource(v,it,next);if(locked||viewList[vIdx]!==it||!st.contains(v)){c2.destroy();return}vCtl=c2;
-          setTimeout(()=>{if(viewList[vIdx]===it&&st.contains(v)&&v.readyState<1&&!v.error)onErr()},6000)}catch(x){onErr()}};
+      const info=()=>{const e=v.error;return(e?'エラー'+e.code:'')+' / '+Math.round((it.size||0)/1048576)+'MB / '+(it.parts||1)+'個 / '+fmtDur(it.dur)};
+      /* 最後の部分が壊れていると全体が読めないことがある。後ろから削って、再生できるところまでを探す */
+      const tryLimit=lim=>new Promise(async res=>{let u=null,done=false;const end=ok=>{if(done)return;done=true;v.removeEventListener('loadedmetadata',okf);v.removeEventListener('error',ngf);res(ok?u:(URL.revokeObjectURL(u),null))};
+        const okf=()=>end(true),ngf=()=>end(false);
+        try{const bl=await memBlob(it,null,lim);u=URL.createObjectURL(bl);v.addEventListener('loadedmetadata',okf);v.addEventListener('error',ngf);v.src=u;v.load();setTimeout(()=>end(v.readyState>=1),8000)}catch(x){res(null)}});
+      let salvaging=false;
+      const onErr=async()=>{if(salvaging||!it.parts||locked||viewList[vIdx]!==it)return;salvaging=true;const first=info();
+        if(vCtl){vCtl.destroy();vCtl=null}
+        const n=it.parts;const cands=[...new Set([n-1,n-2,n-3,n-5,n-8,Math.floor(n*.75),Math.floor(n/2),Math.floor(n/4),3].filter(x=>x>=2&&x<n))];
+        for(let i=0;i<cands.length;i++){if(locked||viewList[vIdx]!==it||!st.contains(v))return;dg.textContent='壊れた部分を探しています… '+(i+1)+'/'+cands.length;
+          const u=await tryLimit(cands[i]);
+          if(u){vCtl={destroy(){try{v.removeAttribute('src');v.load()}catch(e){}URL.revokeObjectURL(u)}};const lost=Math.max(0,Math.round((it.dur||0)*(1-cands[i]/n)));
+            dg.textContent='最後の約'+lost+'秒が壊れていたため、その手前まで再生します';return}}
+        dg.textContent='再生できませんでした（'+first+'）。「共有・保存」で写真アプリに出すと見られる場合があります'};
       v.addEventListener('error',onErr)}
     else{const b=await openBlob(it);if(locked||viewList[vIdx]!==it||$('view').hidden)return;if(vUrl)URL.revokeObjectURL(vUrl);vUrl=URL.createObjectURL(b);st.innerHTML=`<img src="${vUrl}" alt="">`}
     st.dataset.id=want}
