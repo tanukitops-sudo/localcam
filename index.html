@@ -273,7 +273,14 @@ let stream=null,facing='environment',mode='photo',rec=null,recDone=null,recStart
 
 /* ===== 保存（IndexedDB：端末内のみ） ===== */
 function openDB(){return new Promise(res=>{try{const r=indexedDB.open('localcam-secure',2);r.onupgradeneeded=()=>{const d=r.result;const mk=(n,o)=>{if(!d.objectStoreNames.contains(n))d.createObjectStore(n,o)};mk('meta',{keyPath:'k'});mk('items',{keyPath:'id'});mk('blobs',{keyPath:'id'});mk('folders',{keyPath:'id'});mk('chunks',{keyPath:'k'});mk('pending',{keyPath:'id'})};r.onsuccess=()=>res(r.result);r.onerror=()=>res(null)}catch(e){res(null)}})}
-function tx(st,m,fn){return new Promise((res,rej)=>{try{const t=db.transaction(st,m);let out;const r=fn(t.objectStore(st));if(r)r.onsuccess=()=>out=r.result;t.oncomplete=()=>res(out);t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error)}catch(e){rej(e)}})}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const waitVisible=()=>document.hidden?new Promise(r=>{const f=()=>{if(!document.hidden){document.removeEventListener('visibilitychange',f);r()}};document.addEventListener('visibilitychange',f)}):Promise.resolve();
+/* iPhoneはアプリが一時停止するとデータベース接続を切ることがある。切れたら開き直して、成功するまでやり直す */
+async function tx(st,m,fn){let last;for(let a=0;a<8;a++){
+  try{if(!db){db=await openDB();if(!db)throw new Error('db')}return await tx1(st,m,fn)}
+  catch(e){last=e;try{db&&db.close()}catch(x){}db=null;await waitVisible();await sleep(Math.min(3000,300*(a+1)))}}
+  throw last}
+function tx1(st,m,fn){return new Promise((res,rej)=>{try{const t=db.transaction(st,m);let out;const r=fn(t.objectStore(st));if(r)r.onsuccess=()=>out=r.result;t.oncomplete=()=>res(out);t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error)}catch(e){rej(e)}})}
 const getAll=st=>tx(st,'readonly',s=>s.getAll());
 const get=(st,k)=>tx(st,'readonly',s=>s.get(k));
 const put=(st,v)=>tx(st,'readwrite',s=>s.put(v));
@@ -442,13 +449,19 @@ function codecOf(u8){const h=x=>x.toString(16).padStart(2,'0');const a=findBox(u
   if(a>=0)vc='avc1.'+h(u8[a+5])+h(u8[a+6])+h(u8[a+7]);else if(findBox(u8,'hvcC')>=0)vc='hvc1.1.6.L120.90';else return null;
   const au=findBox(u8,'mp4a')>=0?',mp4a.40.2':findBox(u8,'Opus')>=0?',opus':'';
   return 'video/mp4; codecs="'+vc+au+'"'}
-async function memBlob(it,prog){const keys=await tx('chunks','readonly',st=>st.getAllKeys(chunkRange(it.id)));const parts=[];
-  for(let i=0;i<keys.length;i++){if(!MK)throw new Error('locked');const r=await get('chunks',keys[i]);parts.push(new Blob([await decBuf(r.iv,r.ct)]));if(prog&&(i%5===0||i===keys.length-1))prog((i+1)/keys.length)}
-  return new Blob(parts,{type:it.mime})}
+/* 欠けた部分がある動画も、欠けた直後の区切り（moof）から続きをつないで、見られる部分は再生できるようにする */
+async function memBlob(it,prog){const keys=await tx('chunks','readonly',st=>st.getAllKeys(chunkRange(it.id)));const parts=[];let expect=0,gaps=0,skip=false;
+  for(let i=0;i<keys.length;i++){if(!MK)throw new Error('locked');const idx=parseInt(String(keys[i]).split(':').pop(),10);
+    let u8=new Uint8Array(await (async()=>{const r=await get('chunks',keys[i]);return decBuf(r.iv,r.ct)})());
+    if(idx!==expect){gaps++;skip=true}
+    if(skip){const m=findBox(u8,'moof');if(m>=4){u8=u8.subarray(m-4);skip=false}else{expect=idx+1;continue}}
+    parts.push(new Blob([u8]));expect=idx+1;if(prog&&(i%5===0||i===keys.length-1))prog((i+1)/keys.length)}
+  if(it.parts&&keys.length<it.parts)gaps++;
+  const b=new Blob(parts,{type:it.mime});b.gaps=gaps;return b}
 async function attachSource(v,it,mode,prog){
   mode=mode||'mem';
   const fileSrc=async m=>{const b=m==='mem'&&it.parts?await memBlob(it,prog):await openBlob(it);const u=URL.createObjectURL(b);v.src=u;
-    return{mode:m==='mem'?'メモリ':(b instanceof File?'一時ファイル':'メモリ'),info:Math.round(b.size/1048576)+'MB',destroy(){try{v.removeAttribute('src');v.load()}catch(e){}URL.revokeObjectURL(u)}}};
+    return{gaps:b.gaps||0,mode:m==='mem'?'メモリ':(b instanceof File?'一時ファイル':'メモリ'),info:Math.round(b.size/1048576)+'MB',destroy(){try{v.removeAttribute('src');v.load()}catch(e){}URL.revokeObjectURL(u)}}};
   const MS=window.ManagedMediaSource||window.MediaSource;
   if((mode==='auto'||mode==='mse')&&it.parts&&MS&&!/webm/.test(it.mime)){let why='';try{const c=await mseAttach(v,it,MS,r=>why=r);if(c){
     const ctl={cur:c,dead:false,get mode(){return this.cur.mode},get info(){return this.cur.info},destroy(){this.dead=true;this.cur&&this.cur.destroy()}};
@@ -628,12 +641,17 @@ async function chunkedRecorder(r,opt){
   const id=uid(),created=Date.now(),folder=opt.folder,mime=(r.mimeType||opt.mime||'video/mp4').split(';')[0];
   const th=opt.thumb||await blank();const t=await encBuf(await th.arrayBuffer(),key);
   await put('pending',{id,created,folder,mime,tiv:t.iv,tct:t.ct});
-  let n=0,size=0,chain=Promise.resolve(),failed=false;
+  let n=0,size=0,chain=Promise.resolve(),failed=false;const lost=[];
   r.ondataavailable=e=>{if(!e.data||!e.data.size)return;const d=e.data,k=n++;
-    chain=chain.then(async()=>{const c=await encBuf(await d.arrayBuffer(),key);await put('chunks',{k:id+':'+String(k).padStart(6,'0'),iv:c.iv,ct:c.ct});size+=d.size}).catch(()=>{failed=true});track(chain)};
+    chain=chain.then(async()=>{const c=await encBuf(await d.arrayBuffer(),key);const rec={k:id+':'+String(k).padStart(6,'0'),iv:c.iv,ct:c.ct};
+      try{await put('chunks',rec)}catch(e){lost.push(rec)}size+=d.size}).catch(()=>{failed=true});track(chain)};
   const done=track(new Promise(res=>{r.onstop=async()=>{
     let it=null;
     try{await chain;
+      /* 書けなかった分はもう一度。全部そろったか数えて確認してから登録する */
+      for(let a=0;a<5&&lost.length;a++){await waitVisible();await sleep(500);for(const rec of lost.splice(0)){try{await put('chunks',rec)}catch(e){lost.push(rec)}}}
+      if(lost.length)failed=true;
+      try{const cnt=(await tx('chunks','readonly',st=>st.getAllKeys(chunkRange(id)))).length;if(cnt!==n)failed=true}catch(e){}
       if(n>0){it={id,created:opt.created||created,folder,fav:false,kind:'video',mime,dur:opt.dur?opt.dur():(Date.now()-created)/1000,size,parts:n,tiv:t.iv,tct:t.ct};await put('items',it);items.push(it);turl.set(id,URL.createObjectURL(th))}
       await del('pending',id)}catch(e){failed=true}
     if(opt.onstop)opt.onstop(it,failed);res(it)}}));
@@ -642,7 +660,7 @@ async function chunkedRecorder(r,opt){
 async function startSeg(){
   const S=session;if(!S||!MK)return false;
   let r;try{r=new MediaRecorder(S.src,S.mime?{mimeType:S.mime,videoBitsPerSecond:S.vbr,audioBitsPerSecond:256000}:{videoBitsPerSecond:S.vbr,audioBitsPerSecond:256000})}catch(e){toast('録画を開始できませんでした');return false}
-  let cr;try{cr=await chunkedRecorder(r,{folder:curFolder(),mime:S.mime,thumb:await frameNow()})}catch(e){toast('保存領域がいっぱいです');return false}
+  let cr;try{cr=await chunkedRecorder(r,{folder:curFolder(),mime:S.mime,thumb:await frameNow(),onstop:(it,f)=>{if(f)setTimeout(()=>toast('動画の一部が保存できなかった可能性があります'),900)}})}catch(e){toast('保存領域がいっぱいです');return false}
     recDone=cr.done.then(it=>{if(it&&!locked)setLast(it);if(rec===r){const sel=session;endSession();if(sel&&!sel.stopping&&!locked)toast('録画が中断されました。ここまでの分は保存済みです')}});
   track(recDone);
   rec=r;S.segAt=Date.now();r.start(1000);
@@ -653,7 +671,7 @@ function endSession(){if(!session&&!rec)return;clearInterval(recTimer);blkOff();
 function blkOn(){clearTimeout(blkT);$('blk').hidden=false}
 function blkOff(){clearTimeout(blkT);$('blk').hidden=true}
 $('blk').onclick=()=>{$('blk').hidden=true;clearTimeout(blkT);blkT=setTimeout(()=>{if(rec&&prefs.dim)blkOn()},4000)};
-function stopRec(){const S=session;if(!S)return Promise.resolve();S.stopping=true;const r=rec;if(r&&r.state!=='inactive'){try{r.stop()}catch(e){}}
+function stopRec(){const S=session;if(!S)return Promise.resolve();S.stopping=true;if(!locked)toast('保存中…終わるまでアプリを閉じないでください');const r=rec;if(r&&r.state!=='inactive'){try{r.stop()}catch(e){}}
   return (recDone||Promise.resolve()).then(()=>Promise.all([...pend]).catch(()=>{})).then(()=>{endSession();if(!locked)toast('動画を保存しました')})}
 $('snap').onclick=()=>{if(mode==='photo')snapPhoto();else if(rec)stopRec();else startRec()};
 $('mPhoto').onclick=()=>{if(rec||mode==='photo')return;mode='photo';camUi();startCam()};
@@ -681,8 +699,15 @@ async function showItem(){
       const v=st.querySelector('video');player(st,it);
       const dg=st.querySelector('.dg');
       let c;try{c=await attachSource(v,it,'mem',p=>{dg.textContent='読み込み中… '+Math.round(p*100)+'%'})}catch(x){dg.textContent='読み込めませんでした';return}
-      if(locked||viewList[vIdx]!==it||$('view').hidden||!st.contains(v)){c.destroy();return}vCtl=c;dg.textContent='';
-      v.addEventListener('error',()=>{dg.textContent='再生できませんでした（共有・保存からは開けます）'})}
+      if(locked||viewList[vIdx]!==it||$('view').hidden||!st.contains(v)){c.destroy();return}vCtl=c;dg.textContent=c.gaps?'この動画は保存中に一部が欠けています。見られる部分だけ再生します':'';
+      /* 失敗したら別の読み込み方も自動で試し、だめなら原因の手がかりを表示する */
+      const tried=['メモリ'];const info=()=>{const e=v.error;return(e?'エラー'+e.code+(e.message?' '+e.message:''):'')+' / '+Math.round((it.size||0)/1048576)+'MB / '+(it.parts||1)+'個 / '+fmtDur(it.dur)+' / '+(it.mime||'')};
+      const onErr=async()=>{const msg=info();const next=tried.length===1&&it.parts?'mse':tried.length===2&&it.parts?'file':null;
+        if(!next||locked||viewList[vIdx]!==it){dg.textContent='再生できませんでした（'+tried.join('→')+'） '+msg;return}
+        tried.push(next==='mse'?'MMS':'一時ファイル');dg.textContent='別の方法で読み込み中…';
+        try{if(vCtl){vCtl.destroy();vCtl=null}const c2=await attachSource(v,it,next);if(locked||viewList[vIdx]!==it||!st.contains(v)){c2.destroy();return}vCtl=c2;
+          setTimeout(()=>{if(viewList[vIdx]===it&&st.contains(v)&&v.readyState<1&&!v.error)onErr()},6000)}catch(x){onErr()}};
+      v.addEventListener('error',onErr)}
     else{const b=await openBlob(it);if(locked||viewList[vIdx]!==it||$('view').hidden)return;if(vUrl)URL.revokeObjectURL(vUrl);vUrl=URL.createObjectURL(b);st.innerHTML=`<img src="${vUrl}" alt="">`}
     st.dataset.id=want}
   catch(e){if(!locked)st.innerHTML='<span class="ld">開けませんでした</span>'}
