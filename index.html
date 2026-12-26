@@ -373,10 +373,11 @@ async function lock(){
   $('curtain').hidden=true;lkShow('unlock');
 }
 /* 離れてから prefs.grace 秒以内に戻ればロックしない。離れている間は中身を隠す */
-let hidAt=0,graceT=0;
+let hidAt=0,graceT=0,interrupted=false;
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden){
     if(away||locked)return;
+    if(rec&&session&&!session.stopping){interrupted=true;stopRec()}
     hidAt=Date.now();$('curtain').hidden=false;
     const g=(+prefs.grace||0)*1000;
     if(!g){lock();return}
@@ -385,7 +386,7 @@ document.addEventListener('visibilitychange',()=>{
     clearTimeout(graceT);
     if(away){clearTimeout(awayT);awayT=setTimeout(()=>away=false,1500)}
     if(!locked&&hidAt&&Date.now()-hidAt>=(+prefs.grace||0)*1000)lock();
-    hidAt=0;$('curtain').hidden=true;if(!locked&&!$('camView').hidden)wakeOn();
+    hidAt=0;$('curtain').hidden=true;if(interrupted&&!locked){interrupted=false;setTimeout(()=>toast('録画が中断されたため、そこまでを保存しました。続きはもう一度録画してください'),600)}if(!locked&&!$('camView').hidden)wakeOn();
   }
 });
 window.addEventListener('pagehide',()=>{if(!away)lock()});
@@ -663,6 +664,7 @@ async function startSeg(){
   let cr;try{cr=await chunkedRecorder(r,{folder:curFolder(),mime:S.mime,thumb:await frameNow(),onstop:(it,f)=>{if(f)setTimeout(()=>toast('動画の一部が保存できなかった可能性があります'),900)}})}catch(e){toast('保存領域がいっぱいです');return false}
     recDone=cr.done.then(it=>{if(it&&!locked)setLast(it);if(rec===r){const sel=session;endSession();if(sel&&!sel.stopping&&!locked)toast('録画が中断されました。ここまでの分は保存済みです')}});
   track(recDone);
+  try{S.src.getVideoTracks().forEach(t=>{t.onmute=t.onended=()=>{if(rec===r&&session&&!session.stopping){interrupted=true;stopRec()}}})}catch(e){}
   rec=r;S.segAt=Date.now();r.start(1000);
   return true;
 }
